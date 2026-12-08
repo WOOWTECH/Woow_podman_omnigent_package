@@ -203,6 +203,32 @@ versions() {
   podman exec omnigent-runner pi --version | grep -F '0.85.1'
   podman exec omnigent-runner python3 -c 'import importlib.metadata; assert importlib.metadata.version("omnigent") == "0.21.0"'
 }
+settings_page() {
+  # What the Cockpit settings page does, on the real image: scripts/settings.py from the checkout
+  # install.sh recorded, a typed password applied by the background unit through admin-sync.sh.
+  local state='' typed code user
+  [[ $(<"$HOME/.config/omnigent/package-dir") == "$REPO" ]] || die 'install.sh did not record this checkout'
+  python3 "$REPO/scripts/settings.py" get \
+    | jq -e '.ok and .admin.ok and .admin.password == "current" and .apply.state != "running"' >/dev/null \
+    || die 'settings.py get: the admin account does not use the stored password'
+  typed=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
+  jq -n --arg p "$typed" '{admin_password: $p}' | python3 "$REPO/scripts/settings.py" apply \
+    | jq -e '.ok and .started' >/dev/null || die 'settings.py apply was refused'
+  for ((attempt=0; attempt<300; attempt++)); do
+    state=$(python3 "$REPO/scripts/settings.py" get | jq -r '.apply.state')
+    [[ $state == queued || $state == running ]] || break
+    sleep 2
+  done
+  [[ $state == succeeded ]] || { tail -n 40 "$HOME/.local/state/omnigent/settings-apply.log" >&2; die "the background apply ended: $state"; }
+  python3 "$REPO/scripts/settings.py" get \
+    | jq -e '.apply.admin.action == "set" and .admin.password == "current"' >/dev/null \
+    || die 'the typed password was not applied to the admin account'
+  user=$(sed -n 's/^OMNIGENT_ADMIN_USERNAME=//p' "$HOME/.config/omnigent/omnigent.env")
+  code=$(jq -n --arg u "${user:-admin}" --arg p "$typed" '{username: $u, password: $p}' \
+    | curl -sS -m 15 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- \
+      http://127.0.0.1:18000/auth/login) || code=000
+  [[ $code == 200 ]] || die "the typed password does not sign in (HTTP $code)"
+}
 backup_checkpoint() {
   bash "$REPO/scripts/backup.sh" --stop --include-secrets --dest "$work/$1-backups" >"$work/$1-backup-path"
 }
@@ -258,6 +284,8 @@ run_stage upgraded-storage python3 "$REPO/tests/rootless-mcp.py" checkpoint-rest
 run_stage candidate-public-base bash "$REPO/scripts/install.sh" --set OMNIGENT_MCP_PUBLIC_BASE_URL=http://127.0.0.1:18000
 run_stage runtime-receipt bash "$REPO/tests/smoke-container.sh"
 run_stage runner-versions versions
+# Before the MCP profiles: a password set from the settings page signs the admin's earlier logins out.
+run_stage settings-page settings_page
 run_stage browser-mcp python3 "$REPO/tests/rootless-mcp.py" browser "$work/profiles.json"
 run_stage prepare-profiles python3 "$REPO/tests/rootless-mcp.py" prepare "$work/profiles.json"
 run_stage restart systemctl --user restart omnigent-server.service omnigent-runner.service

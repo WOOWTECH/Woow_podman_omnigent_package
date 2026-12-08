@@ -119,16 +119,54 @@ the old one behind as *offline*.
 
 ### Settings
 
-Edit `~/.config/omnigent/omnigent.env` and re-run `scripts/install.sh`.
+Edit `~/.config/omnigent/omnigent.env` and re-run `scripts/install.sh`, or use the settings page
+(below) for the admin account, the URLs and the feature flags.
 
 | Key | Default | Notes |
 |-----|---------|-------|
 | `OMNIGENT_BIND` | `127.0.0.1` | Publish address; a LAN IP is allowed, `0.0.0.0` is refused. |
 | `OMNIGENT_PORT` | `8000` | Host port of the web UI. |
 | `OMNIGENT_ACCOUNTS_BASE_URL` | *(empty)* | Public/tailnet URL for invite links and OAuth redirects. Empty lets upstream derive it. |
-| `OMNIGENT_ADMIN_USERNAME` | `admin` | Pre-seeded administrator; the runner never receives its password. |
+| `OMNIGENT_MCP_PUBLIC_BASE_URL` | *(empty)* | Complete external MCP base URL, see *Public MCP URL*. |
+| `OMNIGENT_FEATURES` | `usage_page,harness_install` | Feature flags of the server, comma separated; `-name` turns a default off. An unknown name stops the server. |
+| `OMNIGENT_ADMIN_USERNAME` | `admin` | Administrator, with the password in `omnigent-admin-password`; created (and made an admin) at install if missing. The runner never receives its password. |
 | `OMNIGENT_RUNNER_USERNAME` | `operator` | Daily non-admin account; the runner logs in as this user. |
 | `OMNIGENT_PI_STATE` | `private` | `private` (own volume) or `shared` (pi-web's `pi-agent-data`). |
+
+#### Settings page: Cockpit, or `scripts/settings.py`
+
+WOOWTECH Cockpit shows the options the WOOW Home Assistant add-on keeps on its Configuration tab
+under **Tools → Applications → Omnigent → Settings**: admin username, admin password, base URL,
+MCP public base URL and features (the add-on's `env_vars` has no counterpart). The page runs
+this package's `scripts/settings.py`, from the checkout `install.sh` recorded in
+`~/.config/omnigent/package-dir`; it works from a shell as well:
+
+```bash
+scripts/settings.py get                                   # settings, admin password state, last apply
+echo '{"base_url": "https://omni.example.com"}' | scripts/settings.py apply
+scripts/settings.py show-password                         # only while it is the account's password
+```
+
+`apply` checks every value first, stores a new admin password in `omnigent-admin-password`, then
+runs `scripts/install.sh --set …` in a transient user unit (`omnigent-settings-apply`), so closing
+the browser does not stop it. Progress and result are in
+`~/.local/state/omnigent/settings-apply.json` (log: `settings-apply.log`), never with a password.
+`{}` runs a failed or interrupted apply again.
+
+The admin account follows the settings at every `install.sh` (and so every upgrade), and the
+later change wins, as in the add-on (0.1.29):
+
+- A missing account is created as an admin with the stored password; the earlier admin account is
+  left as it is. An existing member named there becomes an admin and gets the stored password.
+- A password set here is applied, and everything signed in with the account's old password stops
+  working: browser sessions, runner login grants and its MCP connection URLs.
+- A password changed inside Omnigent (Account → Change password) after the stored one was
+  applied is kept, and nothing is signed out. The page says so and cannot show it (Omnigent
+  keeps only a hash). To set the password from the page again, type one, even the earlier one.
+- To know what it applied last, `scripts/admin-sync.sh` keeps a record in `/data/admin-sync.json`
+  on the server volume (an Omnigent password hash, never the password; it is in backups). The
+  first `install.sh` after updating from 0.21.0-3 has no record: a different password is then
+  kept and the stored one recorded as applied.
 
 **Settings → Sharing** in the web UI (admins only) overrides the server's sharing defaults
 while it runs: the sharing mode, public access, the most a public link may do, and which new

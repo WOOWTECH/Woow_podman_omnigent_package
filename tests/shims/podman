@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Test double for podman. Never touches real containers. State lives under $SHIM_STATE:
 #   containers/<name>/label    PODMAN_SYSTEMD_UNIT label     containers/<name>/states  inspect sequence
-#   containers/<name>/env      one KEY=VALUE per line (repo-local extension, `.Config.Env`)
+#   containers/<name>/env      one KEY=VALUE per line (repo-local extension, `.Config.Env`, `exec`)
+#   containers/<name>/stopped  the container is not running (repo-local extension, `exec`)
 #   secrets/<name>             secret data                    secret-labels/<name>
 #   vol-created/<name>         CreatedAt of a volume (repo-local extension, see `volume inspect`)
 #   volumes/<name>/            volume contents                vol-owner/<name>          io.woowtech.* label
@@ -107,6 +108,9 @@ case $cmd in
     fi
     [[ -d $S/containers/$name ]] || { echo "Error: no such object: $name" >&2; exit 125; }
     case $fmt in
+      # REPO-LOCAL EXTENSION (fold back into lib/tests/shims when syncing): a container is running
+      # unless containers/<name>/stopped exists (scripts/admin-sync.sh asks before podman exec).
+      *State.Running*) if [[ -e $S/containers/$name/stopped ]]; then echo false; else echo true; fi ;;
       *PODMAN_SYSTEMD_UNIT*) cat "$S/containers/$name/label" 2>/dev/null; echo ;;
       *Config.Labels*) cat "$S/containers/$name/labels" 2>/dev/null ;;
       '') printf '[{"Name":"%s","Shim":true}]\n' "$name" ;;
@@ -282,6 +286,27 @@ case $cmd in
     mkdir -p "$S/images"; : >"$S/images/$(imgkey "${!#}")"; exit 0 ;;
   unshare)
     exec "$@" ;;
+  exec)
+    # REPO-LOCAL EXTENSION (fold back into lib/tests/shims when syncing): `podman exec [-i]
+    # <container> <command...>` runs the command on this host with the KEY=VALUE lines of
+    # containers/<name>/env added to its environment; `python` is $SHIM_EXEC_PYTHON (a Python
+    # with the server's packages). stdin is passed through.
+    while [[ ${1:-} == -* ]]; do
+      case $1 in
+        -e | --env | -u | --user | -w | --workdir) shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    xname=${1:?shim exec needs a container}
+    shift
+    if [[ ! -d $S/containers/$xname || -e $S/containers/$xname/stopped ]]; then
+      echo "Error: can only create exec sessions on running containers: container state improper" >&2
+      exit 125
+    fi
+    [[ ${1:-} != python ]] || { shift; set -- "${SHIM_EXEC_PYTHON:-python3}" "$@"; }
+    xenv=()
+    [[ ! -f $S/containers/$xname/env ]] || mapfile -t xenv <"$S/containers/$xname/env"
+    exec env "${xenv[@]}" "$@" ;;
   healthcheck)
     exit "${SHIM_HC_RC:-1}" ;;
   *) exit 0 ;;

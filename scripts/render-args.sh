@@ -18,4 +18,6 @@ render_args() {
   # Older installs predate this optional key. Pass an explicit empty value so the
   # strict renderer can handle their env file without rewriting it.
   RENDER_ARGS+=("OMNIGENT_MCP_PUBLIC_BASE_URL=$(ql_env_get OMNIGENT_MCP_PUBLIC_BASE_URL "")")
+  # Up to 0.21.0-3 the feature flags were fixed in the unit: the same default for those env files.
+  RENDER_ARGS+=("OMNIGENT_FEATURES=$(ql_env_get OMNIGENT_FEATURES usage_page,harness_install)")
 }

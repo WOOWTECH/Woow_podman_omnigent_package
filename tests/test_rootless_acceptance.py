@@ -470,10 +470,17 @@ run_stage() {
                 self.assertNotIn("MCP_PUBLIC_BASE_URL", install)
                 self.assertEqual("shared-peer" in stages, mode == "shared")
                 self.assertLess(stages.index("candidate-writers-stopped"), stages.index("candidate-storage-mutation"))
+                # the settings page sets a password, which signs the admin's MCP connection URLs out
+                self.assertLess(stages.index("candidate-public-base"), stages.index("settings-page"))
+                self.assertLess(stages.index("settings-page"), stages.index("browser-mcp"))
                 self.assertLess(stages.index("candidate-storage-mutation"), stages.index("restore"))
                 self.assertLess(stages.index("restore"), stages.index("restored-legacy"))
                 self.assertEqual(stages[-1], "source-identity")
         self.assertIn('"$REPO/scripts/backup.sh" --stop --include-secrets', shell_function("backup_checkpoint"))
+        settings_page = shell_function("settings_page")
+        for part in ('"$REPO/scripts/settings.py" apply', '.apply.admin.action == "set"', '/auth/login',
+                     '"$HOME/.config/omnigent/package-dir") == "$REPO"'):
+            self.assertIn(part, settings_page)
         self.assertNotIn('"$legacy/scripts/backup.sh"', source)
         self.assertIn('"$REPO/scripts/backup-checkpoint.py" check', shell_function("checkpoint_identity"))
         self.assertIn('omnigent_assert_writers_stopped', shell_function("assert_writers_stopped"))

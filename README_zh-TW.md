@@ -105,16 +105,46 @@ runner；目前就是 `OMNIGENT_RUNNER_USERNAME` 指定的帳號。容器被重�
 
 ### 設定
 
-編輯 `~/.config/omnigent/omnigent.env` 後重新執行 `scripts/install.sh`。
+編輯 `~/.config/omnigent/omnigent.env` 後重新執行 `scripts/install.sh`；管理員帳號、網址與功能旗標也可以用下面的設定頁。
 
 | 鍵 | 預設 | 說明 |
 |----|------|------|
 | `OMNIGENT_BIND` | `127.0.0.1` | 發布位址；可用區網 IP，拒絕 `0.0.0.0`。 |
 | `OMNIGENT_PORT` | `8000` | Web UI 的主機埠號。 |
 | `OMNIGENT_ACCOUNTS_BASE_URL` | *（空）* | 邀請連結與 OAuth 轉址用的公開／tailnet URL；留空由上游自行推導。 |
-| `OMNIGENT_ADMIN_USERNAME` | `admin` | server 預先建立的管理員，runner 不持有其密碼。 |
+| `OMNIGENT_MCP_PUBLIC_BASE_URL` | *（空）* | 完整的外部 MCP 基底網址，見「外部 MCP URL」。 |
+| `OMNIGENT_FEATURES` | `usage_page,harness_install` | server 的功能旗標，以逗號分隔；`-名稱` 關閉預設功能。不認得的名稱會讓 server 無法啟動。 |
+| `OMNIGENT_ADMIN_USERNAME` | `admin` | 管理員，密碼在 `omnigent-admin-password`；不存在時 install 會建立並設為管理員。runner 不持有其密碼。 |
 | `OMNIGENT_RUNNER_USERNAME` | `operator` | 日常非管理員帳號；runner 以此登入。 |
 | `OMNIGENT_PI_STATE` | `private` | `private`（自己的 volume）或 `shared`（pi-web 的 `pi-agent-data`）。 |
+
+#### 設定頁：Cockpit 或 `scripts/settings.py`
+
+WOOWTECH Cockpit 的 **工具 → 應用軟體 → Omnigent → 設定** 提供與 WOOW Home Assistant 外掛「設定」頁相同的項目：
+管理員帳號、管理員密碼、對外網址（base_url）、MCP 對外網址與功能旗標（外掛的 `env_vars` 沒有對應項目）。
+頁面執行本套件的 `scripts/settings.py`，位置是 `install.sh` 記錄在 `~/.config/omnigent/package-dir` 的目錄；
+也可以直接在 shell 使用：
+
+```bash
+scripts/settings.py get                                   # 設定值、管理員密碼狀態、上次套用結果
+echo '{"base_url": "https://omni.example.com"}' | scripts/settings.py apply
+scripts/settings.py show-password                         # 只在保存的密碼仍是帳號密碼時顯示
+```
+
+`apply` 先檢查所有值，把新管理員密碼存進 `omnigent-admin-password`，再以使用者 systemd 的暫時服務
+（`omnigent-settings-apply`）執行 `scripts/install.sh --set …`，所以關閉瀏覽器不會中斷。進度與結果在
+`~/.local/state/omnigent/settings-apply.json`（紀錄：`settings-apply.log`），都不含密碼。
+送 `{}` 會重新執行失敗或中斷的套用。
+
+每次 `install.sh`（因此每次升級）都會讓管理員帳號跟上設定，並採「後改的為準」，與外掛 0.1.29 相同：
+
+- 帳號不存在就以保存的密碼建立為管理員，原本的管理員帳號不受影響；已是成員就設為管理員並改用保存的密碼。
+- 在這裡設定的密碼會套用，帳號原本的登入全部失效：瀏覽器工作階段、runner 的登入授權與它的 MCP 連線網址。
+- 保存的密碼套用之後，若在 Omnigent 內改過密碼（帳號 → 變更密碼），會保留 Omnigent 的密碼，沒有人被登出；
+  頁面會說明這個狀態，且無法顯示該密碼（Omnigent 只存雜湊）。要從頁面重設，輸入新密碼即可，與之前相同也可以。
+- 為了知道上次套用的值，`scripts/admin-sync.sh` 在 server volume 的 `/data/admin-sync.json` 保存紀錄
+  （Omnigent 的密碼雜湊，不是密碼；包含在備份中）。從 0.21.0-3 更新後的第一次 `install.sh` 沒有紀錄：
+  若密碼不同就保留帳號現有密碼，並把保存的密碼記為已套用。
 
 Web UI 的 **設定 → 分享**（僅管理員）可以在執行中覆寫 server 的分享預設值：分享模式、公開存取、
 公開連結最多能做什麼，以及哪些新 session 一開始就公開。每項覆寫是 `/data` 裡的一個小檔案，也就是

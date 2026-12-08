@@ -584,5 +584,9 @@ class LifecycleTests(unittest.TestCase):
         for service in self.WRITERS: self.assertEqual(self.current_state(service), "inactive")
 
 
+# scripts/admin-sync.py and scripts/settings.py: the scripts-ci step discovers only this file.
+from test_settings import AdminSyncDecisions, AdminSyncMain, SettingsContract  # noqa: E402,F401
+
+
 if __name__ == "__main__":
     unittest.main()

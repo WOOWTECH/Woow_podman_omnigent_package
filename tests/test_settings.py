@@ -1,0 +1,518 @@
+"""scripts/admin-sync.py (the later change wins) and scripts/settings.py (the settings page
+contract). Offline: a fake account store, and fake podman / systemctl / systemd-run / install.sh.
+tests/test_package.py imports these classes, so the scripts-ci step runs them too."""
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+sync_module = load("admin_sync", REPO / "scripts/admin-sync.py")
+settings_module = load("package_settings", REPO / "scripts/settings.py")
+
+
+def fake_hash(password):
+    return "$argon2id$fake$" + password
+
+
+def fake_matches(password, password_hash):
+    return password_hash == fake_hash(password)
+
+
+class Account:
+    def __init__(self, user_id, is_admin):
+        self.id, self.is_admin = user_id, is_admin
+
+
+class FakeStore:
+    """The SqlAlchemyAccountStore methods admin-sync uses; records every write."""
+
+    def __init__(self, users=None):
+        self.users = dict(users or {})  # id -> [password_hash, is_admin, generation]
+        self.writes = []
+
+    def get_user(self, user_id):
+        row = self.users.get(user_id)
+        return None if row is None else Account(user_id, row[1])
+
+    def list_users(self):
+        return [Account(k, v[1]) for k, v in self.users.items()]
+
+    def get_password_hash(self, user_id):
+        row = self.users.get(user_id)
+        return None if row is None else row[0]
+
+    def set_admin(self, user_id, is_admin):
+        self.writes.append(("set_admin", user_id, is_admin))
+        self.users[user_id][1] = is_admin
+
+    def create_user_with_password(self, user_id, password_hash, *, is_admin=False):
+        self.writes.append(("create", user_id, is_admin))
+        self.users[user_id] = [password_hash, is_admin, 1]
+
+    def update_password(self, user_id, password_hash, *, revoke_sessions=False):
+        self.writes.append(("update_password", user_id, revoke_sessions))
+        if user_id not in self.users:
+            return None
+        self.users[user_id][0] = password_hash
+        if revoke_sessions:
+            self.users[user_id][2] += 1
+        return "generation"
+
+
+def record(username, password):
+    return {"username": username, "password_hash": fake_hash(password)}
+
+
+class AdminSyncDecisions(unittest.TestCase):
+    """The decision table of the module docstring, case by case."""
+
+    def sync(self, store, password, state, typed=False, username="admin"):
+        return sync_module.sync(store, username, password, state=state, typed=typed,
+                                hash_password=fake_hash, password_matches=fake_matches)
+
+    def test_missing_account_is_created_as_admin_and_recorded(self):
+        store = FakeStore({"old": [fake_hash("x" * 10), True, 1]})
+        result = self.sync(store, "secret-one", None)
+        self.assertEqual(result.action, "created")
+        self.assertEqual(store.users["admin"][:2], [fake_hash("secret-one"), True])
+        self.assertEqual(result.record, record("admin", "secret-one"))
+        self.assertIn("old", " ".join(result.lines))  # other admins are named, not changed
+
+    def test_matching_password_changes_nothing_but_records_and_promotes(self):
+        store = FakeStore({"admin": [fake_hash("secret-one"), True, 1]})
+        result = self.sync(store, "secret-one", None, typed=True)
+        self.assertEqual((result.action, store.writes), ("none", []))
+        self.assertEqual(result.record, {"username": "admin", "password_hash": fake_hash("secret-one")})
+        store.users["admin"][1] = False
+        result = self.sync(store, "secret-one", record("admin", "secret-one"))
+        self.assertEqual(result.action, "promoted")
+        self.assertEqual(store.writes, [("set_admin", "admin", True)])
+
+    def test_password_changed_in_omnigent_after_the_secret_was_applied_is_kept(self):
+        store = FakeStore({"admin": [fake_hash("changed-in-ui"), True, 1]})
+        result = self.sync(store, "secret-one", record("admin", "secret-one"))
+        self.assertEqual(result.action, "kept")
+        self.assertIsNone(result.record)
+        self.assertEqual(store.writes, [])
+        self.assertEqual(store.users["admin"][2], 1)  # nobody signed out
+
+    def test_without_a_record_a_different_password_is_kept_and_the_secret_recorded(self):
+        store = FakeStore({"admin": [fake_hash("changed-in-ui"), True, 1]})
+        result = self.sync(store, "secret-one", None)
+        self.assertEqual(result.action, "kept")
+        self.assertEqual(result.record, record("admin", "secret-one"))
+        self.assertEqual(store.writes, [])
+        again = self.sync(store, "secret-one", result.record)  # the next run keeps it too
+        self.assertEqual(again.action, "kept")
+
+    def test_a_secret_changed_since_it_was_applied_is_set_and_revokes(self):
+        store = FakeStore({"admin": [fake_hash("changed-in-ui"), True, 1]})
+        result = self.sync(store, "secret-two", record("admin", "secret-one"))
+        self.assertEqual(result.action, "set")
+        self.assertEqual(store.writes, [("update_password", "admin", True)])
+        self.assertEqual(store.users["admin"][:3], [fake_hash("secret-two"), True, 2])
+        self.assertEqual(result.record, record("admin", "secret-two"))
+
+    def test_a_typed_password_is_applied_even_if_it_was_used_before(self):
+        store = FakeStore({"admin": [fake_hash("changed-in-ui"), True, 1]})
+        result = self.sync(store, "secret-one", record("admin", "secret-one"), typed=True)
+        self.assertEqual(result.action, "set")
+        self.assertEqual(store.users["admin"][0], fake_hash("secret-one"))
+
+    def test_a_record_of_another_account_does_not_count(self):
+        store = FakeStore({"admin": [fake_hash("changed-in-ui"), False, 1]})
+        result = self.sync(store, "secret-one", record("previous", "secret-one"))
+        self.assertEqual(result.action, "set")
+        self.assertEqual(store.writes, [("set_admin", "admin", True), ("update_password", "admin", True)])
+
+    def test_add_on_cleared_record_counts_as_not_applied(self):
+        store = FakeStore({"admin": [fake_hash("changed-in-ui"), True, 1]})
+        self.assertEqual(self.sync(store, "secret-one", dict(sync_module.CLEARED)).action, "set")
+
+    def test_too_short_or_too_long_refuses_before_writing(self):
+        for password, code in (("short", "password-too-short"), ("x" * 1025, "password-too-long")):
+            for users in ({}, {"admin": [fake_hash("changed-in-ui"), True, 1]}):
+                with self.subTest(password=len(password), exists=bool(users)):
+                    store = FakeStore(users)
+                    with self.assertRaises(sync_module.SyncError) as caught:
+                        self.sync(store, password, record("admin", "older-secret"), typed=True)
+                    self.assertEqual(caught.exception.code, code)
+                    self.assertEqual(store.writes, [])
+
+    def test_a_short_password_that_already_works_is_kept(self):
+        store = FakeStore({"admin": [fake_hash("short"), True, 1]})
+        self.assertEqual(self.sync(store, "short", None, typed=True).action, "none")
+
+    def test_status_names_every_state_and_writes_nothing(self):
+        cases = (({}, None, "missing"),
+                 ({"admin": [fake_hash("secret-one"), True, 1]}, None, "current"),
+                 ({"admin": [fake_hash("changed-in-ui"), True, 1]}, record("admin", "secret-one"), "omnigent"),
+                 ({"admin": [fake_hash("changed-in-ui"), True, 1]}, None, "omnigent"),
+                 ({"admin": [fake_hash("changed-in-ui"), True, 1]}, record("admin", "secret-zero"), "pending"))
+        for users, state, expected in cases:
+            with self.subTest(expected=expected, state=state):
+                store = FakeStore(users)
+                got = sync_module.status(store, "admin", "secret-one", state=state, password_matches=fake_matches)
+                self.assertEqual(got["password"], expected)
+                self.assertEqual(store.writes, [])
+
+
+class FakeOmnigentError(Exception):
+    pass
+
+
+class FakeInvalidPassword(Exception):
+    pass
+
+
+class AdminSyncMain(unittest.TestCase):
+    """main(): stdin JSON in, one JSON object out, the record file."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.state = Path(self.temp.name) / "admin-sync.json"
+        self.store = FakeStore({"admin": [fake_hash("changed-in-ui"), True, 1]})
+
+        def verify(password, password_hash):
+            if not fake_matches(password, password_hash):
+                raise FakeInvalidPassword
+
+        def resolve():
+            name = os.environ["OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME"].strip().lower()
+            return name if name.isalnum() else "admin"
+
+        fakes = (FakeOmnigentError, resolve, lambda url: self.store, FakeInvalidPassword, fake_hash, verify)
+        patcher = mock.patch.object(sync_module, "_omnigent", return_value=fakes)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        env = mock.patch.dict(os.environ, {"OMNIGENT_ADMIN_SYNC_STATE": str(self.state)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_main(self, argv, request):
+        stdout = io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(request if isinstance(request, str) else json.dumps(request))), \
+                redirect_stdout(stdout):
+            code = sync_module.main(argv)
+        lines = stdout.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        return code, json.loads(lines[0])
+
+    def request(self, password="secret-one", username="Admin"):
+        return {"username": username, "password": password, "database_url": "postgresql://example/omnigent"}
+
+    def test_first_run_after_the_update_keeps_and_records_then_typed_applies(self):
+        code, out = self.run_main(["sync"], self.request())
+        self.assertEqual((code, out["action"], out["password"], out["username"]), (0, "kept", "omnigent", "admin"))
+        self.assertEqual(json.loads(self.state.read_text()), record("admin", "secret-one"))
+        self.assertEqual(stat.S_IMODE(self.state.stat().st_mode), 0o600)
+        code, out = self.run_main(["status"], self.request())
+        self.assertEqual((code, out["password"], out["recorded"]), (0, "omnigent", True))
+        code, out = self.run_main(["sync", "--typed"], self.request())
+        self.assertEqual((code, out["action"], out["password"]), (0, "set", "current"))
+        self.assertEqual(self.store.users["admin"][0], fake_hash("secret-one"))
+        self.assertNotIn("secret-one", json.dumps(out))
+
+    def test_refusal_is_reported_and_nothing_is_written(self):
+        code, out = self.run_main(["sync", "--typed"], self.request(password="short"))
+        self.assertEqual((code, out["ok"], out["code"]), (1, False, "password-too-short"))
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.store.writes, [])
+
+    def test_unexpected_store_errors_report_the_type_only(self):
+        self.store.get_user = mock.Mock(side_effect=RuntimeError("postgresql://user:pw@host/db"))
+        code, out = self.run_main(["sync"], self.request())
+        self.assertEqual((code, out["code"]), (1, "failed"))
+        self.assertNotIn("pw@host", json.dumps(out))
+
+    def test_usage_and_input_errors(self):
+        for argv in ([], ["sync", "--force"], ["status", "--typed"], ["apply"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.run_main(argv, self.request())[0], 2)
+        for request in ("not json", {"username": "admin"}, {**self.request(), "password": 5},
+                        self.request(password="")):
+            with self.subTest(request=str(request)[:30]):
+                self.assertEqual(self.run_main(["sync"], request)[0], 2)
+
+    def test_an_unusable_record_is_ignored_with_a_warning(self):
+        self.state.write_text('{"username": "admin", "password_hash": "plain"}')
+        code, out = self.run_main(["sync"], self.request())
+        self.assertEqual((code, out["action"]), (0, "kept"))
+        self.assertTrue(any("not a record" in line for line in out["lines"]))
+
+
+FAKE_BIN = r"""#!/bin/bash
+# fake {name}: records argv (and stdin for `secret create`) in $FAKE_STATE
+printf '%s\n' "{name} $*" >>"$FAKE_STATE/calls"
+case "{name} $1 $2" in
+  "systemctl --user is-active") [[ -e $FAKE_STATE/unit-active ]]; exit ;;
+  "podman secret create") cat >"$FAKE_STATE/secret-stdin"; exit "${{FAKE_SECRET_RC:-0}}" ;;
+  "podman secret inspect") printf '%s\n' "${{FAKE_SECRET:-current-secret}}"; exit 0 ;;
+  "systemd-run --user"*) exit "${{FAKE_RUN_RC:-0}}" ;;
+esac
+exit 0
+"""
+
+ENV = """OMNIGENT_BIND=127.0.0.1
+OMNIGENT_PORT=8000
+OMNIGENT_ACCOUNTS_BASE_URL=
+OMNIGENT_MCP_PUBLIC_BASE_URL=
+OMNIGENT_ADMIN_USERNAME=admin
+OMNIGENT_RUNNER_USERNAME=operator
+OMNIGENT_PI_STATE=private
+"""
+
+
+class SettingsContract(unittest.TestCase):
+    """scripts/settings.py as the Cockpit page runs it, against fake host commands."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.repo = root / "repo"
+        (self.repo / "scripts").mkdir(parents=True)
+        shutil.copy2(REPO / "scripts/settings.py", self.repo / "scripts/settings.py")
+        shutil.copy2(REPO / "VERSION", self.repo / "VERSION")
+        self.home = root / "home"
+        self.env_file = self.home / ".config/omnigent/omnigent.env"
+        self.env_file.parent.mkdir(parents=True)
+        self.env_file.write_text(ENV)
+        self.fake = root / "fake"
+        (self.fake / "bin").mkdir(parents=True)
+        for name in ("podman", "systemctl", "systemd-run"):
+            path = self.fake / "bin" / name
+            path.write_text(FAKE_BIN.format(name=name))
+            path.chmod(0o755)
+        self.status_json('{"ok": true, "username": "admin", "exists": true, "is_admin": true, "password": "current"}')
+        self.env = {"HOME": str(self.home), "PATH": f"{self.fake / 'bin'}:/usr/bin:/bin", "LANG": "C.UTF-8",
+                    "FAKE_STATE": str(self.fake)}
+        self.state_dir = self.home / ".local/state/omnigent"
+
+    def status_json(self, text):
+        stub = self.repo / "scripts/admin-sync.sh"
+        stub.write_text("#!/bin/bash\nprintf '%s\\n' " + json.dumps(text) + "\n")
+        stub.chmod(0o755)
+
+    def settings(self, command, request=None, **env):
+        result = subprocess.run([sys.executable, "-I", str(self.repo / "scripts/settings.py"), command],
+                                input=None if request is None else json.dumps(request), capture_output=True,
+                                text=True, env={**self.env, **env}, timeout=60)
+        return result.returncode, json.loads(result.stdout.strip().splitlines()[-1])
+
+    def calls(self):
+        path = self.fake / "calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_get_reports_settings_info_admin_state_and_default_features(self):
+        code, out = self.settings("get")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["settings"], {"admin_username": "admin", "base_url": "", "mcp_public_base_url": "",
+                                           "features": "usage_page,harness_install"})
+        self.assertEqual(out["info"], {"operator_username": "operator", "bind": "127.0.0.1", "port": "8000",
+                                       "pi_state": "private"})
+        self.assertEqual(out["admin"]["password"], "current")
+        self.assertEqual(out["apply"]["state"], "idle")
+        self.assertNotIn("current-secret", json.dumps(out))
+
+    def test_apply_checks_every_field_before_touching_anything(self):
+        bad = ({"admin_username": ""}, {"admin_username": "Bad Name"}, {"admin_username": "operator"},
+               {"admin_username": "local"}, {"admin_password": "short"}, {"admin_password": "line\nbreak1"},
+               {"admin_password": "x" * 1025}, {"base_url": "ftp://example.com"},
+               {"base_url": "https://user:pw@example.com"}, {"base_url": "https://example.com/a b"},
+               {"base_url": "https://example.com/%2F"}, {"base_url": "https://example.com/?q=1"},
+               {"mcp_public_base_url": "http://agents.example.com"},
+               {"mcp_public_base_url": "https://agents.example.com/omnigent/mcp"},
+               {"features": "usage page"}, {"features": "Usage_Page"}, {"unknown": "x"}, {"features": 3})
+        for request in bad:
+            with self.subTest(request=request):
+                code, out = self.settings("apply", request)
+                self.assertEqual((code, out["ok"]), (1, False))
+                self.assertTrue(out["error"])
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.state_dir.exists())
+
+    def test_apply_without_changes_is_refused(self):
+        code, out = self.settings("apply", {"admin_username": "ADMIN", "features": "usage_page, harness_install",
+                                            "admin_password": ""})
+        self.assertEqual((code, out["code"]), (1, "no-change"))
+
+    def test_apply_stores_the_password_through_stdin_and_starts_the_background_unit(self):
+        password = "New-Password-123"
+        code, out = self.settings("apply", {"admin_password": password, "base_url": "https://omni.example.com",
+                                            "mcp_public_base_url": "https://agents.example.com/omnigent",
+                                            "features": "usage_page,-automations", "admin_username": "Owner"})
+        self.assertEqual((code, out["started"]), (0, True), out)
+        self.assertEqual(out["changes"], ["admin_username", "base_url", "mcp_public_base_url", "features",
+                                          "admin_password"])
+        self.assertEqual((self.fake / "secret-stdin").read_text(), password)
+        calls = self.calls()
+        self.assertIn("podman secret create --replace --label io.woowtech.app=omnigent omnigent-admin-password -",
+                      calls)
+        run = [c for c in calls if c.startswith("systemd-run")]
+        self.assertEqual(len(run), 1)
+        self.assertIn("--unit=omnigent-settings-apply.service", run[0])
+        self.assertTrue(run[0].endswith("scripts/settings.py run"))
+        request = json.loads((self.state_dir / "settings-request.json").read_text())
+        self.assertEqual(request["set"], {"OMNIGENT_ADMIN_USERNAME": "owner",
+                                          "OMNIGENT_ACCOUNTS_BASE_URL": "https://omni.example.com",
+                                          "OMNIGENT_MCP_PUBLIC_BASE_URL": "https://agents.example.com/omnigent",
+                                          "OMNIGENT_FEATURES": "usage_page,-automations"})
+        self.assertTrue(request["typed"])
+        for path in self.state_dir.iterdir():
+            self.assertNotIn(password, path.read_text(), path)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
+        self.assertTrue(all(password not in c for c in calls))
+
+    def test_apply_while_an_apply_runs_is_refused_before_the_secret_changes(self):
+        (self.fake / "unit-active").touch()
+        code, out = self.settings("apply", {"admin_password": "New-Password-123"})
+        self.assertEqual((code, out["code"]), (1, "busy"))
+        self.assertFalse((self.fake / "secret-stdin").exists())
+
+    def test_failed_secret_or_start_is_reported(self):
+        code, out = self.settings("apply", {"admin_password": "New-Password-123"}, FAKE_SECRET_RC="1")
+        self.assertEqual((code, out["code"]), (1, "secret-failed"))
+        self.assertFalse(any(c.startswith("systemd-run") for c in self.calls()))
+        code, out = self.settings("apply", {"base_url": "https://omni.example.com"}, FAKE_RUN_RC="1")
+        self.assertEqual((code, out["code"]), (1, "start-failed"))
+        self.assertEqual(json.loads((self.state_dir / "settings-apply.json").read_text())["state"], "failed")
+
+    def write_install(self, body):
+        script = self.repo / "scripts/install.sh"
+        script.write_text("#!/bin/bash\n" + body)
+        script.chmod(0o755)
+
+    def test_run_passes_the_changes_to_install_and_records_the_result(self):
+        self.settings("apply", {"admin_password": "New-Password-123", "base_url": "https://omni.example.com"})
+        self.write_install('printf "%s\\n" "$*" >"$FAKE_STATE/install-args"\n'
+                           'printf "%s\\n" "$OMNIGENT_ADMIN_SYNC_TYPED" >"$FAKE_STATE/install-typed"\n'
+                           'mkdir -p "$HOME/.local/state/omnigent"\n'
+                           'printf \'{"ok":true,"action":"set","password":"current","lines":["x"]}\\n\' '
+                           '>"$HOME/.local/state/omnigent/admin-sync-last.json"\n'
+                           'echo "install ok"\n')
+        code, _ = subprocess.run([sys.executable, "-I", str(self.repo / "scripts/settings.py"), "run"],
+                                 env=self.env, capture_output=True, text=True, timeout=60).returncode, None
+        self.assertEqual(code, 0)
+        self.assertEqual((self.fake / "install-args").read_text().strip(),
+                         "--set OMNIGENT_ACCOUNTS_BASE_URL=https://omni.example.com")
+        self.assertEqual((self.fake / "install-typed").read_text().strip(), "1")
+        status = json.loads((self.state_dir / "settings-apply.json").read_text())
+        self.assertEqual((status["state"], status["admin"]["action"]), ("succeeded", "set"))
+        self.assertFalse((self.state_dir / "settings-request.json").exists())
+        self.assertIn("install ok", (self.state_dir / "settings-apply.log").read_text())
+
+    def test_failed_run_keeps_the_log_tail_and_ignores_an_old_admin_result(self):
+        self.state_dir.mkdir(parents=True)
+        old = self.state_dir / "admin-sync-last.json"
+        old.write_text('{"ok": true, "action": "none"}')
+        os.utime(old, (1, 1))
+        self.settings("apply", {"features": "usage_page"})
+        self.write_install('echo "install.sh: ERROR: port 8000 is already in use" >&2\nexit 1\n')
+        subprocess.run([sys.executable, "-I", str(self.repo / "scripts/settings.py"), "run"], env=self.env,
+                       capture_output=True, text=True, timeout=60)
+        status = json.loads((self.state_dir / "settings-apply.json").read_text())
+        self.assertEqual((status["state"], status["code"]), ("failed", "install-failed"))
+        self.assertNotIn("admin", status)
+        self.assertTrue(any("port 8000" in line for line in status["log_tail"]))
+
+    def test_get_reports_an_apply_whose_unit_is_gone_as_interrupted(self):
+        self.settings("apply", {"features": "usage_page"})
+        code, out = self.settings("get")
+        self.assertEqual(out["apply"]["state"], "interrupted")
+        (self.fake / "unit-active").touch()
+        code, out = self.settings("get")
+        self.assertEqual(out["apply"]["state"], "queued")
+
+    def test_an_apply_that_finishes_between_the_two_reads_is_not_reported_as_interrupted(self):
+        self.settings("apply", {"features": "usage_page"})
+        status = self.state_dir / "settings-apply.json"
+        finished = json.dumps({**json.loads(status.read_text()), "state": "succeeded"})
+        # `systemctl is-active` answers "inactive" just after the run wrote its result
+        (self.fake / "bin/systemctl").write_text(
+            f"#!/bin/bash\nprintf '%s' '{finished}' >'{status}'\nexit 3\n")
+        code, out = self.settings("get")
+        self.assertEqual(out["apply"]["state"], "succeeded")
+
+    def test_empty_input_runs_only_a_failed_or_interrupted_apply_again(self):
+        code, out = self.settings("apply", {})
+        self.assertEqual((code, out["code"]), (1, "no-change"))
+        self.settings("apply", {"admin_password": "New-Password-123", "features": "usage_page"})
+        status = self.state_dir / "settings-apply.json"
+        first = json.loads(status.read_text())
+        for previous, typed in (({"state": "failed"}, True),
+                                ({"state": "failed", "admin": {"ok": True, "action": "set"}}, False),
+                                ({"state": "failed", "admin": {"ok": False, "code": "not-running"}}, True),
+                                ({"state": "running"}, True)):  # its unit is gone: interrupted
+            with self.subTest(previous=previous):
+                status.write_text(json.dumps({**first, **previous}))
+                (self.fake / "calls").unlink()
+                code, out = self.settings("apply", {})
+                self.assertEqual((code, out.get("started")), (0, True), out)
+                self.assertEqual(out["changes"], ["features", "admin_password"])
+                request = json.loads((self.state_dir / "settings-request.json").read_text())
+                self.assertEqual((request["set"], request["typed"], request["again"]),
+                                 ({"OMNIGENT_FEATURES": "usage_page"}, typed, True))
+                self.assertFalse(any(c.startswith("podman secret create") for c in self.calls()))
+                self.assertEqual(json.loads(status.read_text())["state"], "queued")
+        status.write_text(json.dumps({**first, "state": "succeeded"}))
+        self.assertEqual(self.settings("apply", {})[1]["code"], "no-change")
+        (self.fake / "unit-active").touch()
+        self.assertEqual(self.settings("apply", {})[1]["code"], "busy")
+
+    def test_empty_input_applies_the_saved_settings_to_an_account_that_does_not_match_them(self):
+        status = self.state_dir / "settings-apply.json"
+        for state, started in (("pending", True), ("missing", True), ("current", False), ("omnigent", False)):
+            with self.subTest(state=state):
+                status.unlink(missing_ok=True)
+                self.status_json(json.dumps({"ok": True, "username": "admin", "password": state}))
+                code, out = self.settings("apply", {})
+                if not started:
+                    self.assertEqual((code, out["code"]), (1, "no-change"))
+                    continue
+                self.assertEqual((code, out.get("started"), out.get("changes")), (0, True, []), out)
+                request = json.loads((self.state_dir / "settings-request.json").read_text())
+                self.assertEqual((request["set"], request["typed"], request["again"]), ({}, False, True))
+        self.assertFalse((self.fake / "secret-stdin").exists())
+
+    def test_show_password_only_while_it_is_the_accounts_password(self):
+        code, out = self.settings("show-password", FAKE_SECRET="current-secret")
+        self.assertEqual((code, out["admin_password"]), (0, "current-secret"))
+        for state in ("omnigent", "pending", "missing"):
+            with self.subTest(state=state):
+                self.status_json(json.dumps({"ok": True, "username": "admin", "password": state}))
+                code, out = self.settings("show-password")
+                self.assertEqual((code, out["code"]), (1, "password-not-current"))
+                self.assertNotIn("admin_password", out)
+
+    def test_not_installed_and_usage(self):
+        self.env_file.unlink()
+        code, out = self.settings("get")
+        self.assertEqual((code, out["code"]), (1, "not-installed"))
+        result = subprocess.run([sys.executable, "-I", str(self.repo / "scripts/settings.py"), "nope"],
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
