@@ -35,7 +35,8 @@ fi
 [[ $operator_code == 401 ]] || { echo "operator login returned HTTP $operator_code" >&2; exit 1; }
 admin_code=$(login "$OMNIGENT_ADMIN_USERNAME" omnigent-admin-password "$work/admin.json") || admin_code=000
 if [[ $admin_code != 200 ]] || ! jq -e '.user.is_admin == true and (.token | length > 0)' "$work/admin.json" >/dev/null; then
-  echo "admin '$OMNIGENT_ADMIN_USERNAME' cannot log in with omnigent-admin-password (HTTP $admin_code)" >&2
+  echo "admin '$OMNIGENT_ADMIN_USERNAME' cannot log in with omnigent-admin-password (HTTP $admin_code);" \
+    "if its password was changed in Omnigent, set a new one with the Cockpit settings page or scripts/settings.py" >&2
   exit 1
 fi
 

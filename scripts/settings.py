@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""scripts/settings.py: the settings the WOOW Home Assistant add-on keeps on its Configuration
+tab, for this Podman install. The Cockpit settings page (Woow_cockpit: Tools > Applications >
+Omnigent > Settings) uses it; it works from a shell too.
+
+  scripts/settings.py get             print the settings, the state of the admin password and the
+                                      progress of the last apply (one JSON object)
+  scripts/settings.py apply           read changes as one JSON object on stdin, check them, store a
+                                      new admin password in its podman secret, then apply them in
+                                      the background (transient user unit omnigent-settings-apply)
+  scripts/settings.py show-password   print the admin password, only while it is the password of
+                                      the admin account (not after a change in Omnigent)
+  scripts/settings.py run             (internal) the background apply
+
+  Home Assistant option   here
+  admin_username          OMNIGENT_ADMIN_USERNAME        in ~/.config/omnigent/omnigent.env
+  admin_password          podman secret omnigent-admin-password (get never prints it)
+  base_url                OMNIGENT_ACCOUNTS_BASE_URL     in omnigent.env
+  mcp_public_base_url     OMNIGENT_MCP_PUBLIC_BASE_URL   in omnigent.env
+  features                OMNIGENT_FEATURES              in omnigent.env
+
+apply input: any of these keys; a missing key keeps its value, an empty admin_password keeps the
+password. Input without changes ({}) runs the last apply again if it failed or was interrupted,
+or applies the saved settings when the admin account does not match them yet (password pending,
+account missing); otherwise it is refused. The background apply runs scripts/install.sh --set ..., which re-renders the units,
+restarts only what changed, applies the admin settings (scripts/admin-sync.sh: the later change
+wins, as in the add-on 0.1.29) and runs tests/smoke.sh. A password typed here is applied even
+if it was used before. Its progress and result are in ~/.local/state/omnigent/settings-apply.json
+(log: settings-apply.log next to it); neither ever holds a password.
+
+Output: one JSON object; on a refusal {"ok": false, "code", "field"?, "error"} and exit 1.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+
+REPO = Path(__file__).resolve().parents[1]
+HOME = Path(os.environ.get("HOME") or Path.home())
+ENV_FILE = HOME / ".config/omnigent/omnigent.env"
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "omnigent"
+REQUEST = STATE_DIR / "settings-request.json"
+STATUS = STATE_DIR / "settings-apply.json"
+LOG = STATE_DIR / "settings-apply.log"
+ADMIN_LAST = STATE_DIR / "admin-sync-last.json"
+UNIT = "omnigent-settings-apply.service"
+SECRET = "omnigent-admin-password"
+# Home Assistant option -> omnigent.env key
+FIELDS = {"admin_username": "OMNIGENT_ADMIN_USERNAME", "base_url": "OMNIGENT_ACCOUNTS_BASE_URL",
+          "mcp_public_base_url": "OMNIGENT_MCP_PUBLIC_BASE_URL", "features": "OMNIGENT_FEATURES"}
+DEFAULT_FEATURES = "usage_page,harness_install"
+INFO = {"operator_username": "OMNIGENT_RUNNER_USERNAME", "bind": "OMNIGENT_BIND", "port": "OMNIGENT_PORT",
+        "pi_state": "OMNIGENT_PI_STATE"}
+# Omnigent's username rule (accounts_bootstrap._USERNAME_RE), after lowercasing; install.sh also
+# limits the whole name to 64 characters.
+USERNAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(@[a-z0-9.-]+\.[a-z]{2,})?")
+RESERVED = {"local", "__public__"}
+FEATURE = re.compile(r"-?[a-z][a-z0-9_]*")
+# Rendered into Environment= lines: Quadlet splits on blanks, systemd expands "$NAME" and "%x".
+UNSAFE = re.compile(r"[\s\"'\\$`%]")
+MIN_PASSWORD, MAX_PASSWORD = 8, 1024
+RUN_LIMIT_SECONDS = 1500
+
+
+class Refusal(Exception):
+    def __init__(self, code: str, message: str, field: str | None = None):
+        super().__init__(message)
+        self.code, self.field = code, field
+
+
+def out(data: dict, code: int = 0) -> int:
+    print(json.dumps(data, ensure_ascii=False), flush=True)
+    return code
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def read_env() -> dict[str, str]:
+    if not ENV_FILE.is_file():
+        raise Refusal("not-installed", f"{ENV_FILE} not found: omnigent is not installed for this account")
+    values = {}
+    for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if sep and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            values[key] = value
+    return values
+
+
+def write_private(path: Path, data: dict) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=1)
+        handle.write("\n")
+    os.replace(temporary, path)
+
+
+def read_json(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def unit_active() -> bool:
+    result = subprocess.run(["systemctl", "--user", "is-active", "--quiet", UNIT], timeout=20)
+    return result.returncode == 0
+
+
+def admin_status() -> dict:
+    """scripts/admin-sync.sh status, or why it could not answer."""
+    try:
+        result = subprocess.run(["bash", str(REPO / "scripts/admin-sync.sh"), "status"],
+                                capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "code": "timeout", "error": "the admin account check did not answer in time"}
+    lines = result.stdout.strip().splitlines()
+    try:
+        data = json.loads(lines[-1])
+    except (IndexError, ValueError):
+        return {"ok": False, "code": "exec-failed", "error": "the admin account check gave no answer"}
+    return data if isinstance(data, dict) else {"ok": False, "code": "exec-failed", "error": "unexpected answer"}
+
+
+# ---- checks ------------------------------------------------------------------------------------
+def check_username(value: str, operator: str) -> str:
+    name = value.strip().lower()
+    if not name:
+        raise Refusal("username-empty", "the admin username is empty", "admin_username")
+    if len(name) > 64 or not USERNAME.fullmatch(name) or name in RESERVED:
+        raise Refusal("username-invalid", "the admin username must be lowercase letters, digits, '.', '_' and '-' "
+                      "(at most 64 characters), optionally followed by @domain", "admin_username")
+    if name == operator:
+        raise Refusal("username-operator", f"'{name}' is the daily operator account the runner signs in with; "
+                      "choose another admin username", "admin_username")
+    return name
+
+
+def check_password(value: str) -> str:
+    if value == "":
+        return ""
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise Refusal("password-control", "the admin password must not contain line breaks or control characters",
+                      "admin_password")
+    if len(value) < MIN_PASSWORD:
+        raise Refusal("password-too-short", f"the admin password needs at least {MIN_PASSWORD} characters",
+                      "admin_password")
+    if len(value) > MAX_PASSWORD:
+        raise Refusal("password-too-long", f"the admin password may have at most {MAX_PASSWORD} characters",
+                      "admin_password")
+    return value
+
+
+def check_url(value: str, field: str, *, mcp: bool) -> str:
+    url = value.strip()
+    if not url:
+        return ""
+    if len(url) > 2048 or UNSAFE.search(url):
+        raise Refusal("url-invalid", "the URL must not contain spaces, quotes, backslashes, '$' or '%'", field)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise Refusal("url-invalid", "this is not a valid URL", field) from None
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        raise Refusal("url-invalid", "use http:// or https:// with a host name and no user name or password", field)
+    if port is not None and not 1 <= port <= 65535:
+        raise Refusal("url-invalid", "the port of the URL is not valid", field)
+    if parts.query or parts.fragment or url.endswith(("?", "#")):
+        raise Refusal("url-query", "the URL must not have a query (?) or a fragment (#)", field)
+    if mcp:
+        if parts.scheme == "http" and parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise Refusal("mcp-https", "the MCP URL must use https:// (http:// only for localhost)", field)
+        if parts.path.rstrip("/").endswith("/mcp"):
+            raise Refusal("mcp-path", "give the deployment base without /mcp; Omnigent adds the MCP path itself", field)
+    return url
+
+
+def check_features(value: str) -> str:
+    items = [item.strip() for item in value.split(",") if item.strip()]
+    if len(value) > 1024 or not all(FEATURE.fullmatch(item) for item in items):
+        raise Refusal("features-invalid", "features are names of lowercase letters, digits and '_' separated by "
+                      "commas; '-name' turns a default feature off", "features")
+    return ",".join(items)
+
+
+def parse_request(raw: str, env: dict[str, str]) -> tuple[dict[str, str], str]:
+    """The env keys to set and the new admin password ("" keeps it)."""
+    try:
+        request = json.loads(raw)
+    except ValueError:
+        raise Refusal("input", "the input is not JSON") from None
+    if not isinstance(request, dict):
+        raise Refusal("input", "the input is not a JSON object")
+    unknown = sorted(set(request) - set(FIELDS) - {"admin_password"})
+    if unknown:
+        raise Refusal("unknown-setting", "unknown settings: " + ", ".join(unknown))
+    for key, value in request.items():
+        if not isinstance(value, str):
+            raise Refusal("input", f"{key} must be a string", key)
+    operator = env.get("OMNIGENT_RUNNER_USERNAME", "operator")
+    checked = {}
+    if "admin_username" in request:
+        checked["admin_username"] = check_username(request["admin_username"], operator)
+    if "base_url" in request:
+        checked["base_url"] = check_url(request["base_url"], "base_url", mcp=False)
+    if "mcp_public_base_url" in request:
+        checked["mcp_public_base_url"] = check_url(request["mcp_public_base_url"], "mcp_public_base_url", mcp=True)
+    if "features" in request:
+        checked["features"] = check_features(request["features"])
+    password = check_password(request.get("admin_password", ""))
+    current = current_settings(env)
+    changes = {FIELDS[key]: value for key, value in checked.items() if value != current[key]}
+    return changes, password
+
+
+def current_settings(env: dict[str, str]) -> dict[str, str]:
+    values = {key: env.get(name, "") for key, name in FIELDS.items()}
+    if "OMNIGENT_FEATURES" not in env:  # installs up to 0.21.0-3 had it fixed in the unit
+        values["features"] = DEFAULT_FEATURES
+    return values
+
+
+# ---- commands ----------------------------------------------------------------------------------
+def apply_state() -> dict:
+    status = read_json(STATUS) or {"state": "idle"}
+    if status.get("state") in ("queued", "running") and not unit_active():
+        status = read_json(STATUS) or {"state": "idle"}  # it may have finished between the two reads
+        if status.get("state") in ("queued", "running"):
+            status = {**status, "state": "interrupted"}
+    if status.get("state") == "running":
+        try:
+            status["log_tail"] = LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-12:]
+        except OSError:
+            pass
+    return status
+
+
+def cmd_get() -> int:
+    env = read_env()
+    admin = admin_status()
+    return out({"ok": True, "schema": 1, "package_version": (REPO / "VERSION").read_text().strip(),
+                "settings": current_settings(env),
+                "info": {key: env.get(name, "") for key, name in INFO.items()},
+                "admin": admin, "apply": apply_state()})
+
+
+def cmd_apply() -> int:
+    env = read_env()
+    raw = sys.stdin.read(64 * 1024 + 1)
+    if len(raw) > 64 * 1024:
+        raise Refusal("input", "the input is larger than 64 KiB")
+    changes, password = parse_request(raw, env)
+    if unit_active():
+        raise Refusal("busy", "the settings are being applied; wait until that finishes")
+    changed = [key for key, name in FIELDS.items() if name in changes] + (["admin_password"] if password else [])
+    typed, again = bool(password), not changes and not password
+    if again:
+        previous = apply_state()
+        if previous.get("state") in ("failed", "interrupted") and isinstance(previous.get("set"), dict):
+            # Run it again with what it was asked to set. A password typed for it is still applied as
+            # typed unless its admin step already succeeded.
+            changes, changed = previous["set"], previous.get("changes", [])
+            typed = bool(previous.get("typed")) and not (previous.get("admin") or {}).get("ok")
+        elif admin_status().get("password") not in ("pending", "missing"):
+            raise Refusal("no-change", "nothing to change: the settings already have these values")
+        # else the admin account does not match the saved settings yet (the secret was replaced by
+        # hand, or the account is missing): apply them as they are, as a restart of the add-on does
+    request_id = time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
+    if password:
+        result = subprocess.run(["podman", "secret", "create", "--replace", "--label", "io.woowtech.app=omnigent",
+                                 SECRET, "-"], input=password, capture_output=True, text=True, timeout=60)
+        password = ""
+        if result.returncode:
+            raise Refusal("secret-failed", f"could not store the new admin password in the podman secret {SECRET}; "
+                          "nothing was changed")
+    request = {"id": request_id, "requested_at": now(), "set": changes, "typed": typed, "changes": changed}
+    if again:
+        request["again"] = True
+    write_private(REQUEST, request)
+    write_private(STATUS, {**request, "state": "queued"})
+    start = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={UNIT}",
+                            f"--property=RuntimeMaxSec={RUN_LIMIT_SECONDS}",
+                            f"--description=Apply omnigent settings ({request_id})", "--",
+                            sys.executable, "-I", str(Path(__file__).resolve()), "run"],
+                           capture_output=True, text=True, timeout=60)
+    if start.returncode:
+        write_private(STATUS, {**request, "state": "failed", "finished_at": now(), "code": "start-failed",
+                               "error": "could not start the background apply (systemd-run --user)"})
+        raise Refusal("start-failed", "could not start the background apply (systemd-run --user); "
+                      + ("the new admin password is stored and is applied the next time the settings are applied"
+                         if "admin_password" in changed else "nothing was changed"))
+    return out({"ok": True, "started": True, "id": request_id, "changes": changed})
+
+
+def cmd_run() -> int:
+    request = read_json(REQUEST)
+    if not request or not isinstance(request.get("set"), dict):
+        write_private(STATUS, {"state": "failed", "finished_at": now(), "code": "no-request",
+                               "error": "no settings request to apply"})
+        return 1
+    # The status keeps what was asked (never a password) so a failed apply can be run again.
+    status = {key: request[key] for key in ("id", "requested_at", "set", "typed", "changes", "again") if key in request}
+    status.update(state="running", started_at=now())
+    status.setdefault("changes", [])
+    write_private(STATUS, status)
+    argv = ["bash", str(REPO / "scripts/install.sh")]
+    for key, value in request["set"].items():
+        argv += ["--set", f"{key}={value}"]
+    env = dict(os.environ, OMNIGENT_ADMIN_SYNC_TYPED="1" if request.get("typed") else "0")
+    started = time.time()
+    LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(LOG, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as log:
+        log.write(f"{now()} applying {', '.join(status['changes']) or 'the saved settings'}\n")
+        log.flush()
+        try:
+            code = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
+                                  timeout=RUN_LIMIT_SECONDS - 60).returncode
+        except subprocess.TimeoutExpired:
+            code = 124
+        log.write(f"{now()} install.sh exited {code}\n")
+    REQUEST.unlink(missing_ok=True)
+    admin = read_json(ADMIN_LAST)
+    if admin is not None and ADMIN_LAST.stat().st_mtime < started:
+        admin = None  # from an earlier run: install.sh stopped before the admin step
+    tail = LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+    final = {**status, "state": "succeeded" if code == 0 else "failed", "finished_at": now(), "exit_code": code}
+    if admin is not None:
+        final["admin"] = admin
+    if code:
+        final["code"] = "timeout" if code == 124 else "install-failed"
+        final["error"] = "scripts/install.sh did not finish in time" if code == 124 else \
+            "scripts/install.sh stopped; see the log"
+        final["log_tail"] = tail
+    write_private(STATUS, final)
+    return 0 if code == 0 else 1
+
+
+def cmd_show_password() -> int:
+    read_env()
+    admin = admin_status()
+    if admin.get("password") != "current":
+        raise Refusal("password-not-current", "the podman secret is not the admin account's password now "
+                      "(it was changed in Omnigent, or a new one is not applied yet)")
+    result = subprocess.run(["podman", "secret", "inspect", "--showsecret", "--format", "{{.SecretData}}", SECRET],
+                            capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise Refusal("secret-failed", f"could not read the podman secret {SECRET}")
+    return out({"ok": True, "username": admin.get("username"), "admin_password": result.stdout.rstrip("\n")})
+
+
+def main(argv: list[str]) -> int:
+    commands = {"get": cmd_get, "apply": cmd_apply, "run": cmd_run, "show-password": cmd_show_password}
+    if len(argv) != 1 or argv[0] not in commands:
+        print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
+        return 2
+    try:
+        return commands[argv[0]]()
+    except Refusal as refusal:
+        data = {"ok": False, "code": refusal.code, "error": str(refusal)}
+        if refusal.field:
+            data["field"] = refusal.field
+        return out(data, 1)
+    except (OSError, subprocess.SubprocessError) as error:
+        return out({"ok": False, "code": "failed", "error": f"{type(error).__name__}: {error}"}, 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

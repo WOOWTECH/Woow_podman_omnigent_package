@@ -66,7 +66,16 @@ login_ok() {
     | curl -s -m 10 -H 'Content-Type: application/json' --data @- "$BASE/auth/login" 2>/dev/null \
     | jq -e '(.token // "") | length > 0' >/dev/null 2>&1
 }
-check "POST /auth/login as '$USER_NAME' with the omnigent-admin-password secret -> token" login_ok
+# A password changed in Omnigent after the secret was applied is kept (the later change wins,
+# scripts/admin-sync.sh): the secret then no longer signs in, and the check is that the account
+# exists and is an admin. Every other state is checked with the secret, as before.
+admin_status=$("$REPO/scripts/admin-sync.sh" status 2>/dev/null || true)
+if jq -e '.ok == true and .password == "omnigent"' >/dev/null 2>&1 <<<"$admin_status"; then
+  admin_kept_ok() { jq -e '.exists == true and .is_admin == true' >/dev/null 2>&1 <<<"$admin_status"; }
+  check "admin '$USER_NAME' is an admin and keeps the password set in Omnigent (the secret was applied before)" admin_kept_ok
+else
+  check "POST /auth/login as '$USER_NAME' with the omnigent-admin-password secret -> token" login_ok
+fi
 
 operator_login_ok() {
   podman secret inspect --showsecret --format '{{.SecretData}}' omnigent-runner-password 2>/dev/null \

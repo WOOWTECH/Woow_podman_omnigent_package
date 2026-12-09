@@ -3,6 +3,23 @@
 Versions are `<omnigent version>-<package revision>`, the same string as `VERSION` and the tag
 of the runner image.
 
+## Unreleased
+
+- **Settings page.** `scripts/settings.py` (get, apply, show-password) gives the options the
+  WOOW Home Assistant add-on keeps on its Configuration tab: admin username and password,
+  base URL, MCP public base URL and features (new `OMNIGENT_FEATURES`, same default as before).
+  WOOWTECH Cockpit's application page uses it; `install.sh` records the checkout in
+  `~/.config/omnigent/package-dir` for that. An apply runs `install.sh --set …` in a transient
+  user unit and reports progress; a failed or interrupted apply can be run again.
+- **The admin account follows the settings at every install and upgrade**
+  (`scripts/admin-sync.sh`, run in the server container): a missing account is created as an
+  admin, a changed password is applied, and a password changed inside Omnigent later is kept
+  (the later change wins, as in the add-on 0.1.29). Before, `OMNIGENT_ADMIN_USERNAME` and the
+  secret were read only on the first start, and a password changed in Omnigent failed the
+  smoke test of the next upgrade. `tests/smoke.sh` accepts that state.
+- The rendered units are unchanged for existing installs (the feature flags render to the
+  value that was fixed in the unit), so updating restarts nothing.
+
 ## 0.21.0-3 — 2026-11-21
 
 - Package native MCP on upstream core/host 0.21.0 with the verified WOOW generic server

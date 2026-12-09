@@ -30,7 +30,7 @@ Environment=PORT=8000
 Environment=ARTIFACT_DIR=/data/artifacts
 Environment=OMNIGENT_AUTH_ENABLED=1
 Environment=OMNIGENT_AUTH_PROVIDER=accounts
-Environment=OMNIGENT_FEATURES=usage_page,harness_install
+Environment=OMNIGENT_FEATURES=@@OMNIGENT_FEATURES@@
 Environment=OMNIGENT_PUBLIC_SHARING=0
 # Login and device grants stop refreshing this many days after they were approved; 365 is
 # the WOOW PaaS value (upstream's default is 30).

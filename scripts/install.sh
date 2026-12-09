@@ -30,6 +30,8 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 APP=omnigent
 ENV_FILE=$HOME/.config/$APP/$APP.env
 EXAMPLE=$REPO/config/$APP.env.example
+PACKAGE_DIR_FILE=$HOME/.config/$APP/package-dir
+ADMIN_SYNC_RESULT=${XDG_STATE_HOME:-$HOME/.local/state}/$APP/admin-sync-last.json
 PODMAN_MIN=4.9
 VERSION=$(<"$REPO/VERSION")
 RUNNER_IMAGE=localhost/woow-omnigent-runner:$VERSION
@@ -104,8 +106,10 @@ ql_assert_match OMNIGENT_BIND "$BIND" '(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\.(25
 ql_assert_match OMNIGENT_PORT "$PORT" '[1-9][0-9]{0,4}'
 ((PORT <= 65535)) || ql_die "OMNIGENT_PORT=$PORT is not a TCP port"
 [[ $BIND == 127.0.0.1 ]] || ql_warn "OMNIGENT_BIND=$BIND: the web UI is reachable from that network, not only from this host"
-# Rendered into Environment=: Quadlet splits on blanks and systemd would expand "$NAME".
-ql_assert_match OMNIGENT_ACCOUNTS_BASE_URL "$(ql_env_get OMNIGENT_ACCOUNTS_BASE_URL)" '(https?://[^[:space:]"'"'"'\\$]+)?'
+# Rendered into Environment=: Quadlet splits on blanks, systemd would expand "$NAME" and "%x".
+ql_assert_match OMNIGENT_ACCOUNTS_BASE_URL "$(ql_env_get OMNIGENT_ACCOUNTS_BASE_URL)" '(https?://[^[:space:]"'"'"'\\$%]+)?'
+ql_assert_match OMNIGENT_MCP_PUBLIC_BASE_URL "$(ql_env_get OMNIGENT_MCP_PUBLIC_BASE_URL "")" '(https?://[^[:space:]"'"'"'\\$%]+)?'
+ql_assert_match OMNIGENT_FEATURES "$(ql_env_get OMNIGENT_FEATURES usage_page,harness_install)" '(-?[a-z][a-z0-9_]*(,-?[a-z][a-z0-9_]*)*)?'
 ql_assert_match OMNIGENT_ADMIN_USERNAME "$USER_NAME" '[A-Za-z0-9][A-Za-z0-9._@-]{0,63}'
 ql_assert_match OMNIGENT_RUNNER_USERNAME "$RUNNER_USER" '[a-z0-9][a-z0-9._-]{0,63}'
 [[ $RUNNER_USER != "$USER_NAME" ]] || ql_die 'OMNIGENT_RUNNER_USERNAME must differ from the admin username'
@@ -150,6 +154,13 @@ done
 if [[ $DRY != 1 ]] && ! cmp -s -- "$envsrc" "$ENV_FILE"; then
   install -m 600 -- "$envsrc" "$ENV_FILE" || ql_die "cannot update $ENV_FILE"
   ql_info "saved the new settings in $ENV_FILE"
+fi
+# Where this checkout is: the Cockpit settings page runs its scripts/settings.py from here.
+if [[ $DRY != 1 ]] && [[ $(cat -- "$PACKAGE_DIR_FILE" 2>/dev/null || true) != "$REPO" ]]; then
+  if ! { printf '%s\n' "$REPO" >"$PACKAGE_DIR_FILE.tmp" && chmod 600 -- "$PACKAGE_DIR_FILE.tmp" \
+    && mv -f -- "$PACKAGE_DIR_FILE.tmp" "$PACKAGE_DIR_FILE"; }; then
+    ql_warn "cannot write $PACKAGE_DIR_FILE; the Cockpit settings page will not find this checkout"
+  fi
 fi
 
 # ---- 5. images and secrets, before any unit changes -------------------------------------------
@@ -214,6 +225,18 @@ ql_wait_http "$BASE/health" 200 300 || ql_die "$BASE/health did not answer 200; 
 # here is a failed bootstrap: never open the unauthenticated /auth/setup route in this script.
 curl -sS -m 10 "$BASE/v1/info" | jq -e '.needs_setup == false' >/dev/null \
   || ql_die 'server still needs setup; check the INIT_ADMIN secret and server log'
+# Apply OMNIGENT_ADMIN_USERNAME and the omnigent-admin-password secret to the account (the
+# server reads them only on its first start); the later change wins: a password changed in
+# Omnigent since the secret was last applied is kept. OMNIGENT_ADMIN_SYNC_TYPED=1 (the settings
+# page, after the owner typed a password) applies the secret even if it was used before.
+sync_args=(sync)
+[[ ${OMNIGENT_ADMIN_SYNC_TYPED:-0} != 1 ]] || sync_args+=(--typed)
+(umask 077 && mkdir -p -- "${ADMIN_SYNC_RESULT%/*}") || ql_die "cannot create ${ADMIN_SYNC_RESULT%/*}"
+sync_rc=0
+"$REPO/scripts/admin-sync.sh" "${sync_args[@]}" >"$WORK/admin-sync.json" || sync_rc=$?
+jq -r '.lines[]? | "admin-sync: " + .' "$WORK/admin-sync.json" >&2 || true
+install -m 600 -- "$WORK/admin-sync.json" "$ADMIN_SYNC_RESULT" || ql_warn "cannot write $ADMIN_SYNC_RESULT"
+((sync_rc == 0)) || ql_die "the admin settings were not applied: $(jq -r '.error // "see above"' "$WORK/admin-sync.json" 2>/dev/null)"
 BASE=$BASE OMNIGENT_ADMIN_USERNAME=$USER_NAME OMNIGENT_RUNNER_USERNAME=$RUNNER_USER \
   "$REPO/scripts/provision-operator.sh" || ql_die 'operator provisioning failed'
 
@@ -233,6 +256,7 @@ $APP $VERSION is installed and healthy.
 
   Web UI       $BASE/   (put a tailnet or tunnel front end on this host in front; README "Tailnet HTTPS")
   Admin        $USER_NAME; password: podman secret inspect --showsecret --format '{{.SecretData}}' omnigent-admin-password
+               (unless it was changed in Omnigent since; settings: Cockpit or scripts/settings.py)
   Operator     $RUNNER_USER; password: podman secret inspect --showsecret --format '{{.SecretData}}' omnigent-runner-password
   pi           $pi_hint
   Logs         journalctl --user -u omnigent-server -f   |   podman logs -f omnigent-runner
