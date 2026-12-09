@@ -260,7 +260,7 @@ def extract_source(archive, head, expected_hash):
     # source tree needs traversal by the package owner. Preserve all file modes.
     for directory, _, _ in os.walk(SOURCE):
         Path(directory).chmod(0o755)
-    require((SOURCE / "VERSION").read_text().strip() == "0.21.0-3")
+    require((SOURCE / "VERSION").read_text().strip() == "0.21.0-4")
     # The executed guest helper must be the same file in the reviewed archive.
     require(hash_file(SOURCE / "tests/coldboot-guest.py") == hash_file(Path(__file__)))
 

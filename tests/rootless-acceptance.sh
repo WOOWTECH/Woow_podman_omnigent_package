@@ -23,7 +23,7 @@ assert_checkouts() {
   [[ -d $legacy && $(cd "$legacy" && pwd -P) != "$REPO" ]] || die 'legacy checkout must be separate'
   [[ $(git -C "$legacy" rev-parse HEAD) == "$legacy_commit" ]] || die 'legacy checkout revision differs'
   [[ -z $(git -C "$legacy" status --porcelain --untracked-files=normal) ]] || die 'legacy source was modified'
-  [[ $(<"$legacy/VERSION") == 0.21.0-2 && $(<"$REPO/VERSION") == 0.21.0-3 ]] || die 'package version pair differs'
+  [[ $(<"$legacy/VERSION") == 0.21.0-2 && $(<"$REPO/VERSION") == 0.21.0-4 ]] || die 'package version pair differs'
 }
 assert_checkouts
 legacy_head=$(git -C "$legacy" rev-parse HEAD)
@@ -130,7 +130,7 @@ receipt = json.loads((pathlib.Path(repo) / 'config/server-image.json').read_text
 result = {'status': 'passed' if rc == '0' and phase == 'complete' else 'failed',
           'completedStages': stages, 'lastStage': phase, 'failureCode': failure_code if rc != '0' else None, 'rootlessVerified': rootless == 'true',
           'cleanupComplete': cleanup == '0', 'architecture': 'linux/' + arch, 'piState': mode,
-          'legacyPackageCommit': legacy, 'reviewedHead': expected, 'packageVersions': ['0.21.0-2', '0.21.0-3'],
+          'legacyPackageCommit': legacy, 'reviewedHead': expected, 'packageVersions': ['0.21.0-2', '0.21.0-4'],
           'sharedCoverage': 'synthetic filesystem interoperability' if mode == 'shared' else None,
           'packageCommit': subprocess.check_output(['git','rev-parse','HEAD'], cwd=repo, text=True).strip(),
           'sourceCommit': receipt['sourceCommit'], 'imageDigest': receipt['imageDigest'],
