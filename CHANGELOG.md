@@ -3,7 +3,7 @@
 Versions are `<omnigent version>-<package revision>`, the same string as `VERSION` and the tag
 of the runner image.
 
-## Unreleased
+## 0.21.0-4 — 2026-12-09
 
 - **Settings page.** `scripts/settings.py` (get, apply, show-password) gives the options the
   WOOW Home Assistant add-on keeps on its Configuration tab: admin username and password,
@@ -17,8 +17,15 @@ of the runner image.
   (the later change wins, as in the add-on 0.1.29). Before, `OMNIGENT_ADMIN_USERNAME` and the
   secret were read only on the first start, and a password changed in Omnigent failed the
   smoke test of the next upgrade. `tests/smoke.sh` accepts that state.
-- The rendered units are unchanged for existing installs (the feature flags render to the
-  value that was fixed in the unit), so updating restarts nothing.
+- Upgrading from 0.21.0-3 with `git pull` and `scripts/upgrade.sh` keeps the pinned server
+  image and the database schema (no migration). The new runner tag `0.21.0-4` is built on the
+  host during the upgrade (about 5 minutes on a small host) and the runner restarts on it. For
+  existing env files the server unit renders as before (the feature flags render to the value
+  that was fixed in the unit).
+- The real rootless acceptance (amd64/arm64 × private/shared Pi state) now upgrades 0.21.0-2 to
+  0.21.0-4, which includes the 0.21.0-3 migration and rollback exercises; its new
+  `settings-page` stage applies a typed password through `scripts/settings.py`, waits for the
+  background apply and logs in with the new password.
 
 ## 0.21.0-3 — 2026-11-21
 

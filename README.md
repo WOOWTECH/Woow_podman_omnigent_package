@@ -252,12 +252,15 @@ git pull
 scripts/upgrade.sh
 ```
 
-For **0.21.0-3 native MCP**, use the [upgrade and full rollback procedure](docs/mcp-upgrade-rollback.md).
+From **0.21.0-3**, the server image and database schema are unchanged: `git pull` and
+`scripts/upgrade.sh` are the whole upgrade, and the runner image is rebuilt on the host for the
+new tag (about 5 minutes on a small host). From **0.21.0-2 or earlier** (before native MCP), use
+the [upgrade and full rollback procedure](docs/mcp-upgrade-rollback.md).
 The package includes the WOOW generic server `tag@digest` from source `459340b` and the
 unchanged producer receipt in `config/server-image.json`. The receipt records the source commit,
 wheel/UI hashes, supported architectures and build run. `tests/dryrun.sh` checks that contract;
 `tests/smoke-container.sh` also checks the running image and its embedded source receipt.
-Package revision `0.21.0-3` keeps the upstream core and host at `0.21.0`, Pi at `0.85.1`, and
+Package revision `0.21.0-4` keeps the upstream core and host at `0.21.0`, Pi at `0.85.1`, and
 the existing runner base. The server's WOOW build tag need not equal the upstream version.
 
 `upgrade.sh` snapshots installed units and takes `backup.sh --stop --include-secrets` before

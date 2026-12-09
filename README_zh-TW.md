@@ -224,10 +224,12 @@ git pull
 scripts/upgrade.sh
 ```
 
-**0.21.0-3 原生 MCP** 請依[升級與完整回復流程](docs/mcp-upgrade-rollback.md)操作。
+從 **0.21.0-3** 升級時，server 映像與資料庫結構都不變：`git pull` 後執行 `scripts/upgrade.sh`
+即可，runner 映像會在主機上依新版號重建（小主機約 5 分鐘）。從 **0.21.0-2 或更早**（還沒有原生 MCP）
+升級，請依[升級與完整回復流程](docs/mcp-upgrade-rollback.md)操作。
 套件已固定來源 `459340b` 的 WOOW 通用 server `tag@digest`，並原樣納入 producer receipt
 `config/server-image.json`，記錄來源 commit、wheel/UI hash、架構與 CI run。dry-run 檢查這些資料，container smoke 另外比對實際映像與
-映像內 receipt。套件修訂為 0.21.0-3；核心與 host 維持 0.21.0、Pi 維持 0.85.1、runner 基底維持原樣。
+映像內 receipt。套件修訂為 0.21.0-4；核心與 host 維持 0.21.0、Pi 維持 0.85.1、runner 基底維持原樣。
 WOOW server 的 build tag 不需要與上游版號字串相同。
 
 `upgrade.sh` 先保存舊 units，再執行 `backup.sh --stop --include-secrets`。失敗時放回舊 units，

@@ -420,7 +420,7 @@ git() {
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
                 repo = Path(directory) / "candidate"; repo.mkdir()
                 legacy = Path(directory) / "legacy"; legacy.mkdir()
-                (repo / "VERSION").write_text("0.21.0-3\n")
+                (repo / "VERSION").write_text("0.21.0-4\n")
                 (legacy / "VERSION").write_text("wrong\n" if fault == "version" else "0.21.0-2\n")
                 if fault == "same-path": legacy = repo
                 head = "" if fault == "missing-head" else "a" * 40

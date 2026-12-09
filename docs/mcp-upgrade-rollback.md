@@ -1,6 +1,6 @@
 # Native MCP package upgrade and full rollback
 
-Package **0.21.0-3** targets the WOOW native MCP server on upstream **0.21.0**. The host stays
+Packages from **0.21.0-3** on target the WOOW native MCP server on upstream **0.21.0**. The host stays
 0.21.0, Pi stays 0.85.1, and the existing runner base stays unchanged. Native MCP uses the
 existing server port and PostgreSQL/artifact volumes. Run host commands as the normal user
 who owns the rootless installation.
@@ -234,7 +234,7 @@ an existing installation.
 1. Check out B at the PR's actual head SHA, assert `git rev-parse HEAD` matches the injected
    reviewed SHA, and separately check out A at
    `431759826c6e6ea25579b05051de102699e54229` (package **0.21.0-2**). Assert A is unchanged and
-   B is **0.21.0-3**. A's installer builds its own runner from that checkout with `--rebuild`
+   B is **0.21.0-4**. A's installer builds its own runner from that checkout with `--rebuild`
    (normal build layer caching is allowed) and pulls A's existing immutable server pin.
    Both retain **Pi 0.85.1 / host 0.21.0**.
 2. Install A using its supported accounts-base setting. Do not pass the B-only
