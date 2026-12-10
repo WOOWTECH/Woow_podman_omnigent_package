@@ -71,6 +71,7 @@ read_failure_code() {
   case $code in
     dispatch|login|create|revoke|secret-hash|cookie|marker|probe|profile-list|state|browser|inventory|storage|peer) ;;
     legacy-arguments|legacy-guard|legacy-state|legacy-schema|legacy-stores|legacy-accounts|legacy-acl|legacy-writers|legacy-mutate) ;;
+    legacy-install-build|legacy-install-pull|legacy-install-render|legacy-install-systemd|legacy-install-http|legacy-install-bootstrap|legacy-install-provision|legacy-install-health|legacy-install-smoke) ;;
     settings-package|settings-get|settings-secret|settings-apply|settings-systemd|settings-wait|settings-final|settings-login) ;;
     *) code=unknown ;;
   esac
@@ -158,6 +159,17 @@ run_stage() {
   rc=$?
   set -e
   if ((rc)); then
+    if [[ $phase == install-legacy ]]; then
+      # The installer and its private log are unchanged. Classifier emits only
+      # fixed codes; its own failure never changes the installer's exit status.
+      local install_code=unknown
+      install_code=$(python3 "$REPO/tests/rootless-install-diagnostic.py" "$work/$phase.log" 2>/dev/null) || install_code=unknown
+      case $install_code in
+        legacy-install-build|legacy-install-pull|legacy-install-render|legacy-install-systemd|legacy-install-http|legacy-install-bootstrap|legacy-install-provision|legacy-install-health|legacy-install-smoke) ;;
+        *) install_code=unknown ;;
+      esac
+      printf '%s\n' "$install_code" >"$OMNIGENT_ROOTLESS_FAILURE_FILE" || true
+    fi
     # Underlying logs may contain credentials. Only fixed unit state fields are public.
     systemctl --user show -p ActiveState -p SubState -p Result omnigent-server.service omnigent-runner.service omnigent-postgres.service 2>/dev/null || true
     return "$rc"
