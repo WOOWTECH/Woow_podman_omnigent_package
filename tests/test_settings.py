@@ -265,7 +265,11 @@ FAKE_BIN = r"""#!/bin/bash
 # fake {name}: records argv (and stdin for `secret create`) in $FAKE_STATE
 printf '%s\n' "{name} $*" >>"$FAKE_STATE/calls"
 case "{name} $1 $2" in
-  "systemctl --user is-active") [[ -e $FAKE_STATE/unit-active ]] && exit 0; exit "${{FAKE_ACTIVE_RC:-3}}" ;;
+  "systemctl --user show")
+    [[ "${{FAKE_ACTIVE_RC:-0}}" == 0 ]] || exit "$FAKE_ACTIVE_RC"
+    if [[ -n "${{FAKE_SHOW_OUTPUT+x}}" ]]; then printf '%b' "$FAKE_SHOW_OUTPUT"; exit 0; fi
+    if [[ -e $FAKE_STATE/unit-active ]]; then printf 'LoadState=loaded\nActiveState=active\n';
+    else printf 'LoadState=%s\nActiveState=%s\n' "${{FAKE_LOAD_STATE:-not-found}}" "${{FAKE_UNIT_STATE:-inactive}}"; fi ;;
   "podman secret create") cat >"$FAKE_STATE/secret-stdin"; exit "${{FAKE_SECRET_RC:-0}}" ;;
   "podman secret inspect") printf '%s\n' "${{FAKE_SECRET:-current-secret}}"; exit 0 ;;
   "systemd-run --user"*) exit "${{FAKE_RUN_RC:-0}}" ;;
@@ -450,9 +454,9 @@ class SettingsContract(unittest.TestCase):
         self.settings("apply", {"features": "usage_page"})
         status = self.state_dir / "settings-apply.json"
         finished = json.dumps({**json.loads(status.read_text()), "state": "succeeded"})
-        # `systemctl is-active` answers "inactive" just after the run wrote its result
+        # systemctl reports an inactive unit just after the run wrote its result
         (self.fake / "bin/systemctl").write_text(
-            f"#!/bin/bash\nprintf '%s' '{finished}' >'{status}'\nexit 3\n")
+            f"#!/bin/bash\nprintf '%s' '{finished}' >'{status}'\nprintf 'LoadState=loaded\\nActiveState=inactive\\n'\n")
         code, out = self.settings("get")
         self.assertEqual(out["apply"]["state"], "succeeded")
 
@@ -527,6 +531,50 @@ class SettingsContract(unittest.TestCase):
         code, result = self.settings("action", {"operation": "retry", "id": "old"}, FAKE_ACTIVE_RC="1")
         self.assertEqual((code, result["code"]), (1, "systemd-unavailable"))
         self.assertFalse(any(c.startswith("systemd-run") for c in self.calls()))
+
+    def test_systemd_explicit_unit_states_fail_closed(self):
+        request = {"operation": "retry", "id": "old"}
+        for load, active, expected in (
+            ("not-found", "inactive", "stale-run"),
+            ("loaded", "inactive", "stale-run"),
+            ("loaded", "failed", "stale-run"),
+            ("loaded", "active", "busy"),
+            ("loaded", "activating", "busy"),
+            ("loaded", "deactivating", "busy"),
+            ("loaded", "reloading", "busy"),
+            ("masked", "inactive", "systemd-unavailable"),
+            ("not-found", "active", "systemd-unavailable"),
+            ("loaded", "unknown", "systemd-unavailable"),
+        ):
+            with self.subTest(load=load, active=active):
+                code, result = self.settings("action", request, FAKE_LOAD_STATE=load, FAKE_UNIT_STATE=active)
+                self.assertEqual((code, result["code"]), (1, expected))
+        for malformed in ("", "LoadState=loaded\n", "LoadState=loaded\nActiveState=inactive\nActiveState=active\n"):
+            with self.subTest(malformed=malformed):
+                code, result = self.settings("action", request, FAKE_SHOW_OUTPUT=malformed)
+                self.assertEqual((code, result["code"]), (1, "systemd-unavailable"))
+        self.assertFalse(any(c.startswith("systemd-run") for c in self.calls()))
+        self.assertFalse((self.fake / "secret-stdin").exists())
+
+    def test_systemd_failure_or_transition_refuses_before_storing_password(self):
+        original = self.env_file.read_text()
+        for extra, expected in (({"FAKE_ACTIVE_RC": "1"}, "systemd-unavailable"),
+                                ({"FAKE_LOAD_STATE": "loaded", "FAKE_UNIT_STATE": "activating"}, "busy")):
+            with self.subTest(expected=expected):
+                code, result = self.settings("apply", {"admin_password": "Synthetic-Password-123"}, **extra)
+                self.assertEqual((code, result["code"]), (1, expected))
+                self.assertEqual(self.env_file.read_text(), original)
+                self.assertFalse((self.fake / "secret-stdin").exists())
+                self.assertFalse((self.state_dir / "settings-request.json").exists())
+                self.assertFalse((self.state_dir / "settings-apply.json").exists())
+                self.assertFalse(any(c.startswith("systemd-run") for c in self.calls()))
+
+    def test_systemd_timeout_or_launch_failure_is_refused(self):
+        for error in (subprocess.TimeoutExpired("systemctl", 20), FileNotFoundError("systemctl")):
+            with self.subTest(error=type(error).__name__), mock.patch.object(settings_module.subprocess, "run", side_effect=error):
+                with self.assertRaises(settings_module.Refusal) as caught:
+                    settings_module.unit_active()
+                self.assertEqual(caught.exception.code, "systemd-unavailable")
 
     def test_settings_lock_refuses_concurrent_apply_and_action(self):
         import fcntl

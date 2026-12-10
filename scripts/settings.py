@@ -119,11 +119,30 @@ def read_json(path: Path) -> dict | None:
 
 
 def unit_active() -> bool:
-    result = subprocess.run(["systemctl", "--user", "is-active", "--quiet", UNIT], timeout=20,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if result.returncode not in (0, 3):
+    # An absent transient unit is normal before the first apply. Query explicit properties so that
+    # manager connection failures and transitional states cannot be mistaken for an idle unit.
+    try:
+        result = subprocess.run(["systemctl", "--user", "show", UNIT,
+                                 "--property=LoadState", "--property=ActiveState"], timeout=20,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except (OSError, subprocess.SubprocessError):
+        raise Refusal("systemd-unavailable", "cannot verify the settings unit state") from None
+    if result.returncode != 0 or len(result.stdout) > 1024:
         raise Refusal("systemd-unavailable", "cannot verify the settings unit state")
-    return result.returncode == 0
+    fields = {}
+    for line in result.stdout.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key not in ("LoadState", "ActiveState") or key in fields:
+            raise Refusal("systemd-unavailable", "cannot verify the settings unit state")
+        fields[key] = value
+    load, active = fields.get("LoadState"), fields.get("ActiveState")
+    if load == "not-found" and active == "inactive":
+        return False
+    if load == "loaded" and active in ("inactive", "failed"):
+        return False
+    if load == "loaded" and active in ("active", "reloading", "activating", "deactivating", "refreshing"):
+        return True
+    raise Refusal("systemd-unavailable", "cannot verify the settings unit state")
 
 
 def admin_status() -> dict:

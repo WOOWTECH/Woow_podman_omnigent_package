@@ -5,6 +5,8 @@ of the runner image.
 
 ## Unreleased — 0.21.0-5 candidate
 
+- Fix the first settings apply when its transient unit does not yet exist. The unit must be explicitly absent or idle; an unreachable user manager or a unit in transition is refused.
+
 - Settings retry and admin synchronization use explicit actions tied to the observed operation and account state,
   checked again under the settings lock. Requests without an effective change, including legacy `apply {}`, are
   refused with upgrade guidance. An old Cockpit UI cannot retry or synchronize saved admin credentials with this
