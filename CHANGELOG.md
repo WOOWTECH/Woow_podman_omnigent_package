@@ -3,6 +3,19 @@
 Versions are `<omnigent version>-<package revision>`, the same string as `VERSION` and the tag
 of the runner image.
 
+## Unreleased — 0.21.0-5 candidate
+
+- Settings retry and admin synchronization use explicit actions tied to the observed operation and account state,
+  checked again under the settings lock. Requests without an effective change, including legacy `apply {}`, are
+  refused with upgrade guidance. An old Cockpit UI cannot retry or synchronize saved admin credentials with this
+  candidate; update Cockpit and reload the page to use the bound actions. Old packages retain their ambiguous empty
+  request behavior until upgraded. Direct clients must move to the explicit action protocol.
+- From 0.21.0-4 the server image pin, database schema, data volumes and secrets are unchanged by this source
+  change. The package version also names the runner image: upgrading to this candidate requires the runner tag
+  `0.21.0-5` to be available or built on the host, and the upgrade may restart services. The existing backup and
+  rollback procedure still applies. Actual upgrade, rollback, rootless acceptance and cold boot are not yet verified
+  for this candidate.
+
 ## 0.21.0-4 — 2026-12-09
 
 - **Settings page.** `scripts/settings.py` (get, apply, show-password) gives the options the

@@ -20,9 +20,8 @@ Omnigent > Settings) uses it; it works from a shell too.
   features                OMNIGENT_FEATURES              in omnigent.env
 
 apply input: any of these keys; a missing key keeps its value, an empty admin_password keeps the
-password. Input without changes ({}) runs the last apply again if it failed or was interrupted,
-or applies the saved settings when the admin account does not match them yet (password pending,
-account missing); otherwise it is refused. The background apply runs scripts/install.sh --set ..., which re-renders the units,
+password. Input without changes is refused; retry and admin synchronization require the explicit
+bound action protocol. The background apply runs scripts/install.sh --set ..., which re-renders the units,
 restarts only what changed, applies the admin settings (scripts/admin-sync.sh: the later change
 wins, as in the add-on 0.1.29) and runs tests/smoke.sh. A password typed here is applied even
 if it was used before. Its progress and result are in ~/.local/state/omnigent/settings-apply.json
@@ -32,10 +31,13 @@ Output: one JSON object; on a refusal {"ok": false, "code", "field"?, "error"} a
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -66,6 +68,8 @@ FEATURE = re.compile(r"-?[a-z][a-z0-9_]*")
 UNSAFE = re.compile(r"[\s\"'\\$`%]")
 MIN_PASSWORD, MAX_PASSWORD = 8, 1024
 RUN_LIMIT_SECONDS = 1500
+RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}\Z")
+BOUND_ACTIONS_VERSION = 1
 
 
 class Refusal(Exception):
@@ -115,7 +119,10 @@ def read_json(path: Path) -> dict | None:
 
 
 def unit_active() -> bool:
-    result = subprocess.run(["systemctl", "--user", "is-active", "--quiet", UNIT], timeout=20)
+    result = subprocess.run(["systemctl", "--user", "is-active", "--quiet", UNIT], timeout=20,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode not in (0, 3):
+        raise Refusal("systemd-unavailable", "cannot verify the settings unit state")
     return result.returncode == 0
 
 
@@ -254,7 +261,7 @@ def cmd_get() -> int:
     return out({"ok": True, "schema": 1, "package_version": (REPO / "VERSION").read_text().strip(),
                 "settings": current_settings(env),
                 "info": {key: env.get(name, "") for key, name in INFO.items()},
-                "admin": admin, "apply": apply_state()})
+                "admin": admin, "apply": apply_state(), "bound_actions": BOUND_ACTIONS_VERSION})
 
 
 def cmd_apply() -> int:
@@ -262,23 +269,90 @@ def cmd_apply() -> int:
     raw = sys.stdin.read(64 * 1024 + 1)
     if len(raw) > 64 * 1024:
         raise Refusal("input", "the input is larger than 64 KiB")
-    changes, password = parse_request(raw, env)
+    parse_request(raw, env)  # reject malformed requests before creating the lock directory
+    with settings_lock():
+        changes, password = parse_request(raw, read_env())
+        if not changes and not password:
+            raise Refusal("bound-action-required", "此操作需要新版 Cockpit：請更新 Cockpit 和 Omnigent 套件，重新讀取設定後選擇重試或管理員動作。")
+        return apply_locked(changes, password)
+
+
+@contextlib.contextmanager
+def settings_lock():
+    """Serialize every apply/action through validation, state check, request write and unit launch."""
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(STATE_DIR / "settings.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refusal("busy", "another settings operation is being prepared") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def cmd_action() -> int:
+    raw = sys.stdin.read(64 * 1024 + 1)
+    try:
+        request = json.loads(raw) if len(raw) <= 64 * 1024 else None
+    except ValueError:
+        request = None
+    if not isinstance(request, dict) or request.get("operation") not in ("retry", "sync-admin"):
+        raise Refusal("input", "invalid bound action")
+    operation = request["operation"]
+    expected_id = request.get("id")
+    if operation == "retry":
+        if set(request) != {"operation", "id"} or not isinstance(expected_id, str) or not RUN_ID.fullmatch(expected_id):
+            raise Refusal("input", "retry requires a valid run id")
+    else:
+        if set(request) != {"operation", "id", "state", "admin", "username"} or request["admin"] not in ("missing", "pending"):
+            raise Refusal("input", "sync-admin requires an observed state")
+        if not isinstance(request["username"], str) or not request["username"] or len(request["username"]) > 254:
+            raise Refusal("input", "sync-admin requires the observed username")
+        if expected_id is not None and (not isinstance(expected_id, str) or not RUN_ID.fullmatch(expected_id)):
+            raise Refusal("input", "invalid run id")
+        if request["state"] not in ("idle", "succeeded", "failed", "interrupted"):
+            raise Refusal("input", "invalid run state")
+        if expected_id is None and request["state"] != "idle":
+            raise Refusal("input", "the observed run has no id")
+    read_env()
+    with settings_lock():
+        read_env()
+        if unit_active():
+            raise Refusal("busy", "the settings are being applied; wait until that finishes")
+        previous = apply_state()
+        if operation == "retry":
+            if previous.get("id") != expected_id or previous.get("state") not in ("failed", "interrupted"):
+                raise Refusal("stale-run", "the specified failed run is no longer the last run")
+            if not isinstance(previous.get("set"), dict):
+                raise Refusal("stale-run", "the last run has no readable plan")
+            return apply_locked({}, "", mode="retry", previous=previous)
+        if previous.get("id") != expected_id or previous.get("state") != request["state"]:
+            raise Refusal("stale-run", "the last run changed; read the settings again")
+        admin = admin_status()
+        if not admin.get("ok") or admin.get("password") != request["admin"] or admin.get("username") != request["username"]:
+            raise Refusal("stale-admin", "the admin state changed; read the settings again")
+        return apply_locked({}, "", mode="sync-admin", previous=previous)
+
+
+def apply_locked(changes, password, *, mode="legacy", previous=None):
     if unit_active():
         raise Refusal("busy", "the settings are being applied; wait until that finishes")
     changed = [key for key, name in FIELDS.items() if name in changes] + (["admin_password"] if password else [])
     typed, again = bool(password), not changes and not password
     if again:
-        previous = apply_state()
-        if previous.get("state") in ("failed", "interrupted") and isinstance(previous.get("set"), dict):
+        previous = previous if previous is not None else apply_state()
+        if mode != "sync-admin" and previous.get("state") in ("failed", "interrupted") and isinstance(previous.get("set"), dict):
             # Run it again with what it was asked to set. A password typed for it is still applied as
             # typed unless its admin step already succeeded.
             changes, changed = previous["set"], previous.get("changes", [])
             typed = bool(previous.get("typed")) and not (previous.get("admin") or {}).get("ok")
-        elif admin_status().get("password") not in ("pending", "missing"):
+        elif mode != "sync-admin" and admin_status().get("password") not in ("pending", "missing"):
             raise Refusal("no-change", "nothing to change: the settings already have these values")
         # else the admin account does not match the saved settings yet (the secret was replaced by
         # hand, or the account is missing): apply them as they are, as a restart of the add-on does
-    request_id = time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
+    request_id = time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}-{secrets.token_hex(16)}"
     if password:
         result = subprocess.run(["podman", "secret", "create", "--replace", "--label", "io.woowtech.app=omnigent",
                                  SECRET, "-"], input=password, capture_output=True, text=True, timeout=60)
@@ -363,7 +437,7 @@ def cmd_show_password() -> int:
 
 
 def main(argv: list[str]) -> int:
-    commands = {"get": cmd_get, "apply": cmd_apply, "run": cmd_run, "show-password": cmd_show_password}
+    commands = {"get": cmd_get, "apply": cmd_apply, "action": cmd_action, "run": cmd_run, "show-password": cmd_show_password}
     if len(argv) != 1 or argv[0] not in commands:
         print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
         return 2

@@ -16,6 +16,14 @@ spec.loader.exec_module(verify)
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_candidate_version_matches_runner_unit_and_acceptance_contract(self):
+        version = (REPO / "VERSION").read_text().strip()
+        self.assertEqual(version, "0.21.0-5")
+        self.assertIn("Image=localhost/woow-omnigent-runner:" + version + "\n",
+                      (REPO / "quadlet/omnigent-runner.container").read_text())
+        self.assertIn('$(<"$REPO/VERSION") == ' + version,
+                      (REPO / "tests/rootless-acceptance.sh").read_text())
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

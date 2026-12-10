@@ -265,7 +265,7 @@ FAKE_BIN = r"""#!/bin/bash
 # fake {name}: records argv (and stdin for `secret create`) in $FAKE_STATE
 printf '%s\n' "{name} $*" >>"$FAKE_STATE/calls"
 case "{name} $1 $2" in
-  "systemctl --user is-active") [[ -e $FAKE_STATE/unit-active ]]; exit ;;
+  "systemctl --user is-active") [[ -e $FAKE_STATE/unit-active ]] && exit 0; exit "${{FAKE_ACTIVE_RC:-3}}" ;;
   "podman secret create") cat >"$FAKE_STATE/secret-stdin"; exit "${{FAKE_SECRET_RC:-0}}" ;;
   "podman secret inspect") printf '%s\n' "${{FAKE_SECRET:-current-secret}}"; exit 0 ;;
   "systemd-run --user"*) exit "${{FAKE_RUN_RC:-0}}" ;;
@@ -327,6 +327,8 @@ class SettingsContract(unittest.TestCase):
     def test_get_reports_settings_info_admin_state_and_default_features(self):
         code, out = self.settings("get")
         self.assertEqual(code, 0)
+        self.assertEqual(out["package_version"], (REPO / "VERSION").read_text().strip())
+        self.assertEqual(out["bound_actions"], 1)
         self.assertEqual(out["settings"], {"admin_username": "admin", "base_url": "", "mcp_public_base_url": "",
                                            "features": "usage_page,harness_install"})
         self.assertEqual(out["info"], {"operator_username": "operator", "bind": "127.0.0.1", "port": "8000",
@@ -355,7 +357,7 @@ class SettingsContract(unittest.TestCase):
     def test_apply_without_changes_is_refused(self):
         code, out = self.settings("apply", {"admin_username": "ADMIN", "features": "usage_page, harness_install",
                                             "admin_password": ""})
-        self.assertEqual((code, out["code"]), (1, "no-change"))
+        self.assertEqual((code, out["code"]), (1, "bound-action-required"))
 
     def test_apply_stores_the_password_through_stdin_and_starts_the_background_unit(self):
         password = "New-Password-123"
@@ -454,46 +456,86 @@ class SettingsContract(unittest.TestCase):
         code, out = self.settings("get")
         self.assertEqual(out["apply"]["state"], "succeeded")
 
-    def test_empty_input_runs_only_a_failed_or_interrupted_apply_again(self):
-        code, out = self.settings("apply", {})
-        self.assertEqual((code, out["code"]), (1, "no-change"))
+    def test_empty_input_never_replays_a_previous_apply(self):
         self.settings("apply", {"admin_password": "New-Password-123", "features": "usage_page"})
         status = self.state_dir / "settings-apply.json"
         first = json.loads(status.read_text())
-        for previous, typed in (({"state": "failed"}, True),
-                                ({"state": "failed", "admin": {"ok": True, "action": "set"}}, False),
-                                ({"state": "failed", "admin": {"ok": False, "code": "not-running"}}, True),
-                                ({"state": "running"}, True)):  # its unit is gone: interrupted
+        for previous in ({"state": "failed"}, {"state": "interrupted"},
+                         {"state": "running"}, {"state": "succeeded"}):
             with self.subTest(previous=previous):
                 status.write_text(json.dumps({**first, **previous}))
-                (self.fake / "calls").unlink()
+                before_status = status.read_text()
+                before = list(self.calls())
                 code, out = self.settings("apply", {})
-                self.assertEqual((code, out.get("started")), (0, True), out)
-                self.assertEqual(out["changes"], ["features", "admin_password"])
-                request = json.loads((self.state_dir / "settings-request.json").read_text())
-                self.assertEqual((request["set"], request["typed"], request["again"]),
-                                 ({"OMNIGENT_FEATURES": "usage_page"}, typed, True))
-                self.assertFalse(any(c.startswith("podman secret create") for c in self.calls()))
-                self.assertEqual(json.loads(status.read_text())["state"], "queued")
-        status.write_text(json.dumps({**first, "state": "succeeded"}))
-        self.assertEqual(self.settings("apply", {})[1]["code"], "no-change")
-        (self.fake / "unit-active").touch()
-        self.assertEqual(self.settings("apply", {})[1]["code"], "busy")
+                self.assertEqual((code, out["code"]), (1, "bound-action-required"))
+                self.assertEqual(status.read_text(), before_status)
+                self.assertEqual(self.calls(), before)
 
-    def test_empty_input_applies_the_saved_settings_to_an_account_that_does_not_match_them(self):
+    def test_empty_input_never_applies_saved_admin_settings(self):
         status = self.state_dir / "settings-apply.json"
-        for state, started in (("pending", True), ("missing", True), ("current", False), ("omnigent", False)):
+        for state in ("pending", "missing", "current", "omnigent"):
             with self.subTest(state=state):
                 status.unlink(missing_ok=True)
                 self.status_json(json.dumps({"ok": True, "username": "admin", "password": state}))
                 code, out = self.settings("apply", {})
-                if not started:
-                    self.assertEqual((code, out["code"]), (1, "no-change"))
-                    continue
-                self.assertEqual((code, out.get("started"), out.get("changes")), (0, True, []), out)
-                request = json.loads((self.state_dir / "settings-request.json").read_text())
-                self.assertEqual((request["set"], request["typed"], request["again"]), ({}, False, True))
+                self.assertEqual((code, out["code"]), (1, "bound-action-required"))
+                self.assertFalse(any(c.startswith("systemd-run") for c in self.calls()))
         self.assertFalse((self.fake / "secret-stdin").exists())
+
+    def test_bound_retry_checks_run_id_and_state_under_lock(self):
+        self.settings("apply", {"features": "usage_page"})
+        status = self.state_dir / "settings-apply.json"
+        previous = json.loads(status.read_text())
+        previous["state"] = "failed"
+        status.write_text(json.dumps(previous))
+        before = list(self.calls())
+        code, result = self.settings("action", {"operation": "retry", "id": "stale-123"})
+        self.assertEqual((code, result["code"]), (1, "stale-run"))
+        self.assertEqual(len([c for c in self.calls() if c.startswith("systemd-run")]),
+                         len([c for c in before if c.startswith("systemd-run")]))
+        code, result = self.settings("action", {"operation": "retry", "id": previous["id"]})
+        self.assertEqual((code, result["started"]), (0, True))
+        self.assertNotEqual(result["id"], previous["id"])
+        self.assertEqual(json.loads((self.state_dir / "settings-request.json").read_text())["set"], previous["set"])
+
+    def test_bound_admin_action_does_not_replay_a_failed_run(self):
+        self.settings("apply", {"features": "usage_page"})
+        status = self.state_dir / "settings-apply.json"
+        previous = json.loads(status.read_text())
+        previous["state"] = "failed"
+        status.write_text(json.dumps(previous))
+        self.status_json('{"ok": true, "username": "admin", "password": "pending"}')
+        request = {"operation": "sync-admin", "id": previous["id"], "state": "failed",
+                   "admin": "pending", "username": "admin"}
+        code, result = self.settings("action", request)
+        self.assertEqual((code, result["started"]), (0, True), result)
+        plan = json.loads((self.state_dir / "settings-request.json").read_text())
+        self.assertEqual((plan["set"], plan["typed"], plan["changes"]), ({}, False, []))
+
+    def test_bound_admin_action_refuses_stale_or_invalid_snapshots(self):
+        self.status_json('{"ok": true, "username": "admin", "password": "pending"}')
+        request = {"operation": "sync-admin", "id": None, "state": "idle", "admin": "pending", "username": "admin"}
+        self.assertEqual(self.settings("get")[1]["bound_actions"], 1)
+        for changed, code in (({"id": "old"}, "stale-run"), ({"state": "failed"}, "input"),
+                              ({"admin": "missing"}, "stale-admin"), ({"username": "other"}, "stale-admin")):
+            with self.subTest(changed=changed):
+                self.assertEqual(self.settings("action", {**request, **changed})[1]["code"], code)
+        self.assertFalse(any(c.startswith("systemd-run") for c in self.calls()))
+        self.assertEqual(self.settings("action", request)[1]["started"], True)
+
+    def test_systemd_unavailable_never_starts_explicit_action(self):
+        code, result = self.settings("action", {"operation": "retry", "id": "old"}, FAKE_ACTIVE_RC="1")
+        self.assertEqual((code, result["code"]), (1, "systemd-unavailable"))
+        self.assertFalse(any(c.startswith("systemd-run") for c in self.calls()))
+
+    def test_settings_lock_refuses_concurrent_apply_and_action(self):
+        import fcntl
+        self.state_dir.mkdir(parents=True)
+        with (self.state_dir / "settings.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.settings("apply", {"features": "usage_page"})[1]["code"], "busy")
+            self.assertEqual(self.settings("action", {"operation": "retry", "id": "old"})[1]["code"], "busy")
+        self.assertFalse(any(c.startswith("systemd-run") for c in self.calls()))
 
     def test_show_password_only_while_it_is_the_accounts_password(self):
         code, out = self.settings("show-password", FAKE_SECRET="current-secret")
