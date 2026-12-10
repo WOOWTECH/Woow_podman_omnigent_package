@@ -71,6 +71,7 @@ read_failure_code() {
   case $code in
     dispatch|login|create|revoke|secret-hash|cookie|marker|probe|profile-list|state|browser|inventory|storage|peer) ;;
     legacy-arguments|legacy-guard|legacy-state|legacy-schema|legacy-stores|legacy-accounts|legacy-acl|legacy-writers|legacy-mutate) ;;
+    settings-package|settings-get|settings-secret|settings-apply|settings-systemd|settings-wait|settings-final|settings-login) ;;
     *) code=unknown ;;
   esac
   printf '%s' "$code"
@@ -207,22 +208,35 @@ settings_page() {
   # What the Cockpit settings page does, on the real image: scripts/settings.py from the checkout
   # install.sh recorded, a typed password applied by the background unit through admin-sync.sh.
   local state='' typed code user
+  printf '%s\n' settings-package >"$OMNIGENT_ROOTLESS_FAILURE_FILE"
   [[ $(<"$HOME/.config/omnigent/package-dir") == "$REPO" ]] || die 'install.sh did not record this checkout'
+  printf '%s\n' settings-get >"$OMNIGENT_ROOTLESS_FAILURE_FILE"
   python3 "$REPO/scripts/settings.py" get \
     | jq -e '.ok and .admin.ok and .admin.password == "current" and .apply.state != "running"' >/dev/null \
     || die 'settings.py get: the admin account does not use the stored password'
+  printf '%s\n' settings-secret >"$OMNIGENT_ROOTLESS_FAILURE_FILE"
   typed=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
-  jq -n --arg p "$typed" '{admin_password: $p}' | python3 "$REPO/scripts/settings.py" apply \
-    | jq -e '.ok and .started' >/dev/null || die 'settings.py apply was refused'
+  printf '%s\n' settings-apply >"$OMNIGENT_ROOTLESS_FAILURE_FILE"
+  # The response is kept only in the private work directory. Publish no returned text or values.
+  if ! jq -n --arg p "$typed" '{admin_password: $p}' | python3 "$REPO/scripts/settings.py" apply >"$work/settings-apply-response.json"; then
+    if jq -e '.code == "systemd-unavailable"' "$work/settings-apply-response.json" >/dev/null 2>&1; then
+      printf '%s\n' settings-systemd >"$OMNIGENT_ROOTLESS_FAILURE_FILE"
+    fi
+    die 'settings.py apply was refused'
+  fi
+  jq -e '.ok and .started' "$work/settings-apply-response.json" >/dev/null || die 'settings.py apply was refused'
+  printf '%s\n' settings-wait >"$OMNIGENT_ROOTLESS_FAILURE_FILE"
   for ((attempt=0; attempt<300; attempt++)); do
     state=$(python3 "$REPO/scripts/settings.py" get | jq -r '.apply.state')
     [[ $state == queued || $state == running ]] || break
     sleep 2
   done
   [[ $state == succeeded ]] || { tail -n 40 "$HOME/.local/state/omnigent/settings-apply.log" >&2; die "the background apply ended: $state"; }
+  printf '%s\n' settings-final >"$OMNIGENT_ROOTLESS_FAILURE_FILE"
   python3 "$REPO/scripts/settings.py" get \
     | jq -e '.apply.admin.action == "set" and .admin.password == "current"' >/dev/null \
     || die 'the typed password was not applied to the admin account'
+  printf '%s\n' settings-login >"$OMNIGENT_ROOTLESS_FAILURE_FILE"
   user=$(sed -n 's/^OMNIGENT_ADMIN_USERNAME=//p' "$HOME/.config/omnigent/omnigent.env")
   code=$(jq -n --arg u "${user:-admin}" --arg p "$typed" '{username: $u, password: $p}' \
     | curl -sS -m 15 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- \
