@@ -3,6 +3,32 @@
 Versions are `<omnigent version>-<package revision>`, the same string as `VERSION` and the tag
 of the runner image.
 
+## 0.21.0-5 — 2026-12-12
+
+- **Install WOOWTECH Cockpit 2026.12.12.1 or later on the host first.** Its settings page
+  (WOOWTECH/Woow_cockpit#35) sends the bound actions below. This package refuses the empty
+  request that older Cockpit pages send to retry a failed or interrupted apply or to synchronize
+  the saved admin credentials, so with an older Cockpit those two actions fail with upgrade
+  guidance (normal changes still apply). On each host an administrator runs
+  `scripts/manage.py install` from the Cockpit checkout and reloads the settings page, then
+  upgrades this package.
+- **Bound settings actions.** Settings retry and admin synchronization use explicit actions
+  (`scripts/settings.py action`) tied to the observed operation and account state, checked again
+  under the settings lock; `get` advertises `bound_actions: 1`. Requests without an effective
+  change, including legacy `apply {}`, are refused with `bound-action-required`. Direct clients
+  must move to the explicit action protocol. Packages before 0.21.0-5 keep their ambiguous empty
+  request behavior until upgraded.
+- Fix the first settings apply when its transient unit does not yet exist. The unit must be
+  explicitly absent or idle; an unreachable user manager or a unit in transition is refused.
+- Upgrading from 0.21.0-4 with `git pull` and `scripts/upgrade.sh` keeps the pinned server image,
+  the database schema (no migration), data volumes and secrets. The new runner tag `0.21.0-5` is
+  built on the host during the upgrade if absent, and services may restart. The existing backup
+  and rollback procedure still applies.
+- The rootless acceptance (amd64/arm64 × private/shared Pi state: 0.21.0-2 to 0.21.0-5 with the
+  forced-failure and checkpoint restores) and the amd64 guest cold boot passed on disposable CI
+  runners at `4a10597`, whose code this release ships unchanged. An upgrade from 0.21.0-4 and a
+  rollback on a real host have not been verified.
+
 ## 0.21.0-4 — 2026-12-09
 
 - **Settings page.** `scripts/settings.py` (get, apply, show-password) gives the options the

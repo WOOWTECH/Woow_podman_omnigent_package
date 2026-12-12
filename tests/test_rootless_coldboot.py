@@ -1366,7 +1366,7 @@ class SourceTests(unittest.TestCase):
     def archive(self, path, name="VERSION"):
         with tarfile.open(path, "w") as archive:
             info = tarfile.TarInfo(name)
-            contents = b"0.21.0-4\n"
+            contents = b"0.21.0-5\n"
             info.size = len(contents)
             archive.addfile(info, io.BytesIO(contents))
 
@@ -1417,7 +1417,7 @@ class SourceTests(unittest.TestCase):
             private_fixture = Path(folder) / "private-fixture"
             private_fixture.write_text("synthetic")
             private_fixture.chmod(0o600)
-            files = (("VERSION", b"0.21.0-4\n", 0o644),
+            files = (("VERSION", b"0.21.0-5\n", 0o644),
                      ("tests/coldboot-guest.py", Path(guest.__file__).read_bytes(), 0o644),
                      ("scripts/lib/helper.sh", b"#!/bin/sh\n", 0o755),
                      ("rootfs/usr/local/bin/helper", b"#!/bin/sh\n", 0o755))

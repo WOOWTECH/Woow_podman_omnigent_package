@@ -514,6 +514,80 @@ class WritersAndHTTPTests(unittest.TestCase):
             legacy.verify_http(state)
 
 
+class ReadOnlyHeadRetryTests(unittest.TestCase):
+    """Execute the actual embedded head block with a fake driver, never a database."""
+    def run_probe(self, outcomes, operation="seed"):
+        import sys
+        import types
+        calls = []
+        sleeps = []
+        class OperationalError(Exception):
+            def __init__(self, code):
+                super().__init__("synthetic-private-secret")
+                self.orig = types.SimpleNamespace(sqlstate=code)
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, statement):
+                calls.append("read")
+                outcome = outcomes[min(len(calls) - 1, len(outcomes) - 1)]
+                if isinstance(outcome, Exception): raise outcome
+                return types.SimpleNamespace(scalars=lambda: types.SimpleNamespace(all=lambda: outcome))
+        class Probe:
+            def connect(self): return Connection()
+            def dispose(self): pass
+        def require(value):
+            if not value: raise ValueError("legacy-store-contract")
+        errors = types.ModuleType("sqlalchemy.exc")
+        errors.OperationalError = OperationalError
+        output = io.StringIO()
+        block = legacy.WORKER.split('worker_stage("head")', 1)[1].split('def forbid_migration', 1)[0]
+        scope = {"request": {"operation": operation}, "create_engine": lambda uri: Probe(),
+                 "db_utils": types.SimpleNamespace(normalize_database_url=lambda uri: uri,
+                                                    _get_head_db_revision=lambda uri: "expected"),
+                 "uri": "private-url", "text": lambda s: s, "require": require}
+        values = [OperationalError(value[1]) if isinstance(value, tuple) else value for value in outcomes]
+        outcomes[:] = values
+        failure = None
+        with patch.dict(sys.modules, {"sqlalchemy.exc": errors}), patch("time.sleep", side_effect=sleeps.append), \
+             contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            try:
+                exec(block, scope)
+            except Exception as error:
+                failure = type(error).__name__
+        self.assertNotIn("synthetic-private-secret", output.getvalue())
+        return calls, sleeps, failure
+
+    def test_transient_connection_succeeds_before_any_seed_write(self):
+        calls, sleeps, failure = self.run_probe([("connection", None), ["expected"]])
+        self.assertEqual((len(calls), sleeps, failure), (2, [1], None))
+
+    def test_persistent_connection_failure_is_bounded(self):
+        calls, sleeps, failure = self.run_probe([("connection", "08006")])
+        self.assertEqual((len(calls), sleeps, failure), (3, [1, 1], "OperationalError"))
+
+    def test_schema_mismatch_and_explicit_error_do_not_retry(self):
+        for outcomes, expected in (([["wrong"]], "ValueError"),
+                                   ([("connection", "28P01")], "OperationalError")):
+            with self.subTest(expected=expected):
+                calls, sleeps, failure = self.run_probe(outcomes)
+                self.assertEqual((len(calls), sleeps, failure), (1, [], expected))
+
+    def test_verify_does_not_retry(self):
+        calls, sleeps, failure = self.run_probe([("connection", None)], "verify")
+        self.assertEqual((len(calls), sleeps, failure), (1, [], "OperationalError"))
+
+    def test_write_failure_never_restarts_worker(self):
+        stderr = 'LEGACY_STAGE seed-accounts\nLEGACY_ERROR {"exceptionClass":"OperationalError","sqlstate":"none"}\n'
+        result = subprocess.CompletedProcess([], 1, "synthetic-private-secret", stderr)
+        with patch.object(legacy, "run", return_value=result) as run:
+            with self.assertRaises(legacy.FixtureError):
+                legacy.worker("seed", {})
+            self.assertEqual(run.call_count, 1)
+        self.assertEqual(legacy.store_failure["substep"], "seed-accounts")
+        self.assertNotIn("synthetic-private-secret", json.dumps(legacy.store_failure))
+
+
 @unittest.skipUnless(os.environ.get("LEGACY_FIXTURE_PYTHON"), "optional installed baseline interpreter not configured")
 class InstalledStoreTests(unittest.TestCase):
     def test_real_seed_verify_migration_and_negative_controls(self):

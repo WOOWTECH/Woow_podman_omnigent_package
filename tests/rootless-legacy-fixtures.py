@@ -114,11 +114,25 @@ uri = os.environ["DATABASE_URL"]
 from sqlalchemy import create_engine, text
 from omnigent.db import utils as db_utils
 worker_stage("head")
-probe = create_engine(db_utils.normalize_database_url(uri))
-with probe.connect() as connection:
-    require(connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-            == [db_utils._get_head_db_revision(uri)])
-probe.dispose()
+# Only this read-only probe may retry, and only for seed. The outer podman
+# subprocess has a 120-second deadline covering all attempts and later work.
+from sqlalchemy.exc import OperationalError
+import time
+for attempt in range(3 if request["operation"] == "seed" else 1):
+    probe = create_engine(db_utils.normalize_database_url(uri))
+    try:
+        with probe.connect() as connection:
+            require(connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+                    == [db_utils._get_head_db_revision(uri)])
+        break
+    except OperationalError as error:
+        original = getattr(error, "orig", error)
+        code = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+        if request["operation"] != "seed" or attempt == 2 or code not in (None, "08001", "08003", "08006"):
+            raise
+        time.sleep(1)
+    finally:
+        probe.dispose()
 def forbid_migration(*args, **kwargs):
     raise ValueError("legacy-fixture-must-not-migrate")
 db_utils._run_migrations = forbid_migration

@@ -49,6 +49,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -p test_rootless_acceptance.py -v
           python3 -m unittest discover -s tests -p test_rootless_legacy.py -v
+          python3 -m unittest discover -s tests -p test_rootless_install_diagnostic.py -v
       - name: Prepare disposable rootless host
         shell: bash
         env:

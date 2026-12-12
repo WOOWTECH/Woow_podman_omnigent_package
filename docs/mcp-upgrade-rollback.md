@@ -231,10 +231,14 @@ an existing installation.
 
 ### Exact A → B upgrade and two restore exercises
 
+For `0.21.0-5`, all four cells passed this sequence at `4a10597`, whose code the release ships
+unchanged. That covers disposable hosted runners upgrading from `0.21.0-2`, not an upgrade from
+`0.21.0-4` or a rollback on a real host.
+
 1. Check out B at the PR's actual head SHA, assert `git rev-parse HEAD` matches the injected
    reviewed SHA, and separately check out A at
    `431759826c6e6ea25579b05051de102699e54229` (package **0.21.0-2**). Assert A is unchanged and
-   B is **0.21.0-4**. A's installer builds its own runner from that checkout with `--rebuild`
+   B is **0.21.0-5**. A's installer builds its own runner from that checkout with `--rebuild`
    (normal build layer caching is allowed) and pulls A's existing immutable server pin.
    Both retain **Pi 0.85.1 / host 0.21.0**.
 2. Install A using its supported accounts-base setting. Do not pass the B-only

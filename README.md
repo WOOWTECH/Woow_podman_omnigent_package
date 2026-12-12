@@ -151,7 +151,7 @@ scripts/settings.py show-password                         # only while it is the
 runs `scripts/install.sh --set …` in a transient user unit (`omnigent-settings-apply`), so closing
 the browser does not stop it. Progress and result are in
 `~/.local/state/omnigent/settings-apply.json` (log: `settings-apply.log`), never with a password.
-`{}` runs a failed or interrupted apply again.
+An empty or otherwise unchanged `apply` is refused; retry and admin synchronization use the bound actions below.
 
 The admin account follows the settings at every `install.sh` (and so every upgrade), and the
 later change wins, as in the add-on (0.1.29):
@@ -260,8 +260,16 @@ The package includes the WOOW generic server `tag@digest` from source `459340b` 
 unchanged producer receipt in `config/server-image.json`. The receipt records the source commit,
 wheel/UI hashes, supported architectures and build run. `tests/dryrun.sh` checks that contract;
 `tests/smoke-container.sh` also checks the running image and its embedded source receipt.
-Package revision `0.21.0-4` keeps the upstream core and host at `0.21.0`, Pi at `0.85.1`, and
+Package revision `0.21.0-5` keeps the upstream core and host at `0.21.0`, Pi at `0.85.1`, and
 the existing runner base. The server's WOOW build tag need not equal the upstream version.
+
+For an upgrade from `0.21.0-4`, the server image pin and database schema do not change.
+The runner tag changes to `0.21.0-5`: it is built on the host if absent, and services may restart.
+Install WOOWTECH Cockpit `2026.12.12.1` or later on the host first (`scripts/manage.py install` from
+its checkout) and reload its settings page: an older Cockpit cannot retry or synchronize saved
+administrator credentials with this package. Older packages still accept ambiguous empty requests.
+An upgrade from `0.21.0-4` and a rollback on a real host have not been verified; the disposable CI
+acceptance upgrades from `0.21.0-2`.
 
 `upgrade.sh` snapshots installed units and takes `backup.sh --stop --include-secrets` before
 installing. A failed upgrade restores the old units and **leaves application writers stopped**.
@@ -519,3 +527,27 @@ systemctl --user restart omnigent-server       # the runner follows through Requ
 ## License
 
 MIT
+
+#### Bound settings actions (0.21.0-5)
+
+`get` advertises `bound_actions: 1` when this package supports explicit actions. Invoke
+`scripts/settings.py action` with JSON on stdin:
+
+- `{"operation":"retry","id":"<observed failed or interrupted run id>"}` retries only that run.
+- `{"operation":"sync-admin","id":null,"state":"idle","admin":"missing","username":"admin"}`
+  applies the saved admin settings explicitly; use the observed run id and state when there is a last run,
+  and `admin` must match the observed `pending` or `missing` state. The username is the observed admin username.
+
+The settings lock serializes requests; the last-run identity and, for admin sync, account state are checked again
+while holding it. An old package does not implement `action` and must be treated as unsupported, never retried via
+`{}`. The new package refuses unbound `apply {}` and other requests with no effective changes with
+`bound-action-required`, including when an old UI or helper sends one; the old UI displays the accompanying
+upgrade guidance. Normal apply requests with actual changes continue to work. Old Cockpit
+versions therefore cannot retry a failed run or synchronize saved admin credentials with this package: upgrade
+Cockpit to `2026.12.12.1` or later (the bound-action UI and helper), reload the settings page, then explicitly
+select the observed action.
+With an old package, update the package as well; the new UI refuses to fall back to the ambiguous old behavior.
+An old UI paired with an old package still has that unsafe legacy behavior until both are upgraded. The capability
+is a version contract, not an integrity attestation of account-controlled package code. The account may also
+change independently after its state is checked. The admin action runs the full installer, which can pull images,
+change units, restart services and provision accounts and services.

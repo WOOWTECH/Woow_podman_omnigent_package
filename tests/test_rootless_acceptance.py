@@ -420,7 +420,7 @@ git() {
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
                 repo = Path(directory) / "candidate"; repo.mkdir()
                 legacy = Path(directory) / "legacy"; legacy.mkdir()
-                (repo / "VERSION").write_text("0.21.0-4\n")
+                (repo / "VERSION").write_text("0.21.0-5\n")
                 (legacy / "VERSION").write_text("wrong\n" if fault == "version" else "0.21.0-2\n")
                 if fault == "same-path": legacy = repo
                 head = "" if fault == "missing-head" else "a" * 40
@@ -534,6 +534,32 @@ podman() {
         with self.assertRaisesRegex(ValueError, "loopback"):
             rootless.request("https://external.invalid/mcp/private_synthetic")
 
+    def test_settings_page_reports_fixed_systemd_code_without_private_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home, repo, work = root / "home", root / "repo", root / "work"
+            (home / ".config/omnigent").mkdir(parents=True)
+            (repo / "scripts").mkdir(parents=True)
+            work.mkdir()
+            (home / ".config/omnigent/package-dir").write_text(str(repo))
+            (repo / "scripts/settings.py").write_text(
+                'import json,sys\n'
+                'if sys.argv[1] == "get":\n'
+                ' print(json.dumps({"ok":True,"admin":{"ok":True,"password":"current"},"apply":{"state":"idle"}}))\n'
+                'else:\n'
+                ' print(json.dumps({"ok":False,"code":"systemd-unavailable","error":"private_synthetic-secret"}));sys.exit(1)\n'
+            )
+            code_path = work / "failure-code"
+            script = ('set -euo pipefail\nREPO=$1; work=$2; OMNIGENT_ROOTLESS_FAILURE_FILE=$3\n'
+                      + 'die() { printf "FAIL rootless acceptance: %s\\n" "$*" >&2; exit 1; }\n'
+                      + shell_function("settings_page") + '\nsettings_page\n')
+            result = subprocess.run(["bash", "-c", script, "fixture", str(repo), str(work), str(code_path)],
+                                    env={**os.environ, "HOME": str(home)}, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(code_path.read_text().strip(), "settings-systemd")
+            self.assertNotIn("private_synthetic-secret", result.stdout + result.stderr)
+            self.assertNotIn("private_synthetic-secret", code_path.read_text())
+
     def test_failure_code_rejects_arbitrary_text_and_enters_sanitized_report(self):
         source = (REPO / "tests/rootless-acceptance.sh").read_text()
         function = shell_function("read_failure_code")
@@ -541,7 +567,7 @@ podman() {
         with tempfile.TemporaryDirectory() as directory:
             code_path = Path(directory) / "failure-code"
             report_path = Path(directory) / "result.json"
-            for value, expected in (("cookie\n", "cookie"), ("private_synthetic-secret\n", "unknown"),
+            for value, expected in (("cookie\n", "cookie"), ("settings-apply\n", "settings-apply"), ("settings-systemd\n", "settings-systemd"), ("private_synthetic-secret\n", "unknown"),
                                     ("cookie\nprivate_synthetic-secret\n", "unknown")):
                 with self.subTest(expected=expected):
                     code_path.write_text(value)

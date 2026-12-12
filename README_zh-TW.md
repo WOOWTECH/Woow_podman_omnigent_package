@@ -134,7 +134,9 @@ scripts/settings.py show-password                         # 只在保存的密�
 `apply` 先檢查所有值，把新管理員密碼存進 `omnigent-admin-password`，再以使用者 systemd 的暫時服務
 （`omnigent-settings-apply`）執行 `scripts/install.sh --set …`，所以關閉瀏覽器不會中斷。進度與結果在
 `~/.local/state/omnigent/settings-apply.json`（紀錄：`settings-apply.log`），都不含密碼。
-送 `{}` 會重新執行失敗或中斷的套用。
+送 `{}` 或沒有實際變更的設定會被拒絕；重試及同步管理員必須使用綁定作業的明確動作。
+舊版 Cockpit 無法執行這兩個動作，請先把 Cockpit 更新到 2026.12.12.1 以上、再更新本套件，重新讀取設定後選擇對應動作。
+舊版 Cockpit 配舊套件仍可能以空請求重播，升級前請勿使用該操作。
 
 每次 `install.sh`（因此每次升級）都會讓管理員帳號跟上設定，並採「後改的為準」，與外掛 0.1.29 相同：
 
@@ -229,8 +231,14 @@ scripts/upgrade.sh
 升級，請依[升級與完整回復流程](docs/mcp-upgrade-rollback.md)操作。
 套件已固定來源 `459340b` 的 WOOW 通用 server `tag@digest`，並原樣納入 producer receipt
 `config/server-image.json`，記錄來源 commit、wheel/UI hash、架構與 CI run。dry-run 檢查這些資料，container smoke 另外比對實際映像與
-映像內 receipt。套件修訂為 0.21.0-4；核心與 host 維持 0.21.0、Pi 維持 0.85.1、runner 基底維持原樣。
+映像內 receipt。套件修訂為 0.21.0-5；核心與 host 維持 0.21.0、Pi 維持 0.85.1、runner 基底維持原樣。
 WOOW server 的 build tag 不需要與上游版號字串相同。
+
+從 0.21.0-4 升級時，server 映像 pin 與資料庫結構不變；runner 標籤改為 0.21.0-5，主機若沒有此映像
+會在主機上建置，升級可能重新啟動服務。請先在主機安裝 WOOWTECH Cockpit 2026.12.12.1 以上版本（在
+Cockpit 的 checkout 執行 `scripts/manage.py install`）並重新讀取設定頁，再升級本套件；舊版 Cockpit
+無法對新版套件重試或同步保存的管理員密碼。舊套件本身仍接受有歧義的空請求。在真實主機上從 0.21.0-4
+升級及回復尚未驗證；CI 的拋棄式驗收是從 0.21.0-2 升級。
 
 `upgrade.sh` 先保存舊 units，再執行 `backup.sh --stop --include-secrets`。失敗時放回舊 units，
 **保持 runner/server 停止**，印出對應的 `restore.sh --with-secrets` 指令。必須同時還原資料庫、
