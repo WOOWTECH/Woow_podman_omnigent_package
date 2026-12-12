@@ -231,7 +231,9 @@ an existing installation.
 
 ### Exact A → B upgrade and two restore exercises
 
-For the local `0.21.0-5` candidate below, this is the intended acceptance sequence; it has not yet been run.
+For `0.21.0-5`, all four cells passed this sequence at `4a10597`, whose code the release ships
+unchanged. That covers disposable hosted runners upgrading from `0.21.0-2`, not an upgrade from
+`0.21.0-4` or a rollback on a real host.
 
 1. Check out B at the PR's actual head SHA, assert `git rev-parse HEAD` matches the injected
    reviewed SHA, and separately check out A at
