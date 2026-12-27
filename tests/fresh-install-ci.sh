@@ -48,6 +48,12 @@ stamp() { # prefix every line with the time, for the timeline of the install
   local line
   while IFS= read -r line; do printf '%(%H:%M:%S)T %s\n' -1 "$line"; done
 }
+scrub() { # the job log is public: keep the runner's host name and IPv4 addresses out of diagnostics
+  local host args=(-e 's/\b([0-9]{1,3}\.){3}[0-9]{1,3}\b/<address>/g')
+  host=$(hostname -s 2>/dev/null) || host=''
+  [[ ! $host =~ ^[A-Za-z0-9-]+$ ]] || args+=(-e "s/$host/<runner-host>/g")
+  sed -E "${args[@]}"
+}
 
 # ---- 1. a fresh rootless podman host ---------------------------------------------------------
 echo "== 1. fresh host (install $job: $kind)"
@@ -181,11 +187,11 @@ jq -n --argjson job "$job" --arg kind "$kind" --argjson stall "$stall" \
 } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 if ((rc != 0)); then
-  echo '--- diagnostics (install failed)'
-  podman ps -a --format '{{.Names}}\t{{.Status}}'
+  echo '--- diagnostics (install failed; host name and addresses replaced)'
+  podman ps -a --format '{{.Names}}\t{{.Status}}' | scrub
   for unit in omnigent-postgres omnigent-server omnigent-runner; do
     echo "--- journal: $unit.service (last 60 lines)"
-    sudo journalctl --no-pager -o short-iso -n 60 "_UID=$uid" "_SYSTEMD_USER_UNIT=$unit.service" 2>&1
+    sudo journalctl --no-pager -o short-iso -n 60 "_UID=$uid" "_SYSTEMD_USER_UNIT=$unit.service" 2>&1 | scrub
   done
 fi
 case $kind in
