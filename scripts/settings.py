@@ -63,7 +63,12 @@ INFO = {"operator_username": "OMNIGENT_RUNNER_USERNAME", "bind": "OMNIGENT_BIND"
 # limits the whole name to 64 characters.
 USERNAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(@[a-z0-9.-]+\.[a-z]{2,})?")
 RESERVED = {"local", "__public__"}
-FEATURE = re.compile(r"-?[a-z][a-z0-9_]*")
+# The feature list rule of the PaaS service settings (format feature_list, cloud_app_template.parse_feature_list):
+# names of lowercase letters, digits and '_' (at most 64 characters, '-name' turns a default feature off), separated
+# by commas (ASCII or full-width); upper case ASCII is lowered, repeats are dropped, at most 32 names.
+FEATURE = re.compile(r"-?[a-z][a-z0-9_]{0,63}")
+FEATURE_SEPARATOR = re.compile("[,\uff0c]")
+MAX_FEATURES = 32
 # Rendered into Environment= lines: Quadlet splits on blanks, systemd expands "$NAME" and "%x".
 UNSAFE = re.compile(r"[\s\"'\\$`%]")
 MIN_PASSWORD, MAX_PASSWORD = 8, 1024
@@ -215,11 +220,24 @@ def check_url(value: str, field: str, *, mcp: bool) -> str:
 
 
 def check_features(value: str) -> str:
-    items = [item.strip() for item in value.split(",") if item.strip()]
-    if len(value) > 1024 or not all(FEATURE.fullmatch(item) for item in items):
-        raise Refusal("features-invalid", "features are names of lowercase letters, digits and '_' separated by "
-                      "commas; '-name' turns a default feature off", "features")
-    return ",".join(items)
+    invalid = Refusal("features-invalid", "features are names of lowercase letters, digits and '_' (at most 64 "
+                      "characters) separated by commas; '-name' turns a default feature off", "features")
+    if len(value) > 1024:
+        raise invalid
+    names: list[str] = []
+    for item in FEATURE_SEPARATOR.split(value):
+        entry = item.strip()
+        if not entry:
+            continue
+        # Lowered only when ASCII: a non-ASCII letter must not turn into an ASCII one (the Kelvin sign into k).
+        name = entry.lower() if entry.isascii() else entry
+        if not FEATURE.fullmatch(name):
+            raise invalid
+        if name not in names:
+            names.append(name)
+    if len(names) > MAX_FEATURES:
+        raise Refusal("features-too-many", f"at most {MAX_FEATURES} feature names", "features")
+    return ",".join(names)
 
 
 def parse_request(raw: str, env: dict[str, str]) -> tuple[dict[str, str], str]:

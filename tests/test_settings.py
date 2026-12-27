@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -349,7 +350,10 @@ class SettingsContract(unittest.TestCase):
                {"base_url": "https://example.com/%2F"}, {"base_url": "https://example.com/?q=1"},
                {"mcp_public_base_url": "http://agents.example.com"},
                {"mcp_public_base_url": "https://agents.example.com/omnigent/mcp"},
-               {"features": "usage page"}, {"features": "Usage_Page"}, {"unknown": "x"}, {"features": 3})
+               {"features": "usage page"}, {"features": "usage-page"}, {"features": "1usage"}, {"features": "-"},
+               {"features": "usage_page;x"}, {"features": "\uff55sage_page"}, {"features": "a" * 65},
+               {"features": ",".join(f"f{i}" for i in range(33))}, {"features": "a," * 600},
+               {"unknown": "x"}, {"features": 3})
         for request in bad:
             with self.subTest(request=request):
                 code, out = self.settings("apply", request)
@@ -357,6 +361,42 @@ class SettingsContract(unittest.TestCase):
                 self.assertTrue(out["error"])
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.state_dir.exists())
+
+    def test_features_follow_the_paas_rule(self):
+        # As the PaaS service settings (feature_list): upper case ASCII is lowered, full-width commas separate, repeats
+        # are dropped; names of at most 64 characters, at most 32 names. session_orchestration stays settable here:
+        # only the PaaS chart sets it itself.
+        cases = {"Usage_Page\uff0c-Automations, usage_page,": "usage_page,-automations",
+                 "a" * 64 + ",-session_orchestration": "a" * 64 + ",-session_orchestration",
+                 ",".join(f"f{i}" for i in range(32)) + ",f0": ",".join(f"f{i}" for i in range(32)),
+                 "": ""}
+        for value, stored in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(settings_module.check_features(value), stored)
+        for value, code in (("a" * 65, "features-invalid"), ("-a" + "b" * 63 + "c", "features-invalid"),
+                            (",".join(f"f{i}" for i in range(33)), "features-too-many"),
+                            ("\u212aelvin", "features-invalid"), ("usage_page,", None)):
+            with self.subTest(value=value):
+                if code is None:
+                    settings_module.check_features(value)
+                    continue
+                with self.assertRaises(settings_module.Refusal) as refused:
+                    settings_module.check_features(value)
+                self.assertEqual((refused.exception.code, refused.exception.field), (code, "features"))
+        code, out = self.settings("apply", {"features": "USAGE_PAGE, Harness_Install"})
+        self.assertEqual((code, out["code"]), (1, "bound-action-required"))  # the same as stored: no change
+        code, out = self.settings("apply", {"features": "Usage_Page\uff0c-Automations"})
+        self.assertEqual(code, 0, out)
+        request = json.loads((self.state_dir / "settings-request.json").read_text())
+        self.assertEqual(request["set"], {"OMNIGENT_FEATURES": "usage_page,-automations"})
+
+    def test_the_installer_takes_what_the_page_stores(self):
+        install = (REPO / "scripts/install.sh").read_text()
+        check = re.search(r"ql_assert_match OMNIGENT_FEATURES \"[^\n]*\" '([^']*)'", install).group(1)
+        for value in ("usage_page,harness_install", "a" * 64 + ",-b", ",".join(f"f{i}" for i in range(32)), ""):
+            self.assertTrue(re.fullmatch(check, value), value)
+        for value in ("a" * 65, "Usage_Page", "a,,b", "usage_page,"):
+            self.assertFalse(re.fullmatch(check, value), value)
 
     def test_apply_without_changes_is_refused(self):
         code, out = self.settings("apply", {"admin_username": "ADMIN", "features": "usage_page, harness_install",
