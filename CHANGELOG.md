@@ -8,11 +8,13 @@ of the runner image.
 - **Features follow the PaaS feature list rule.** The settings page accepts the feature names the
   PaaS service settings accept: lowercase letters, digits and `_`, at most 64 characters each
   (`-name` turns a default feature off), separated by ASCII or full-width commas（，）. Upper case
-  ASCII is lowered, repeated names are dropped, and at most 32 names are taken. The stored value is
+  ASCII is lowered, repeated names are dropped, and a list of more than 32 names is refused
+  (`features-too-many`). The stored value is
   always written with ASCII commas. `install.sh` checks the same 64-character limit (Omnigent
   refuses to start with a name it does not know, so a longer stored name never ran).
 - A settings request that names settings whose values are already stored (for example the same
-  feature flags written with full-width commas or in upper case) is now answered with `no-change`
+  feature flags, in the same order, written with full-width commas or in upper case) is now
+  answered with `no-change`
   （「設定沒有變更。」）instead of `bound-action-required` and its "update Cockpit" guidance. Only the
   empty request `apply {}` is still refused with `bound-action-required`. Nothing is written in
   either case.
