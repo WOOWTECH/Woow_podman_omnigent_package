@@ -147,7 +147,7 @@
 
 ---
 
-## Resilience results（sub-agent SSH .197）
+## Resilience results（sub-agent SSH 到目標主機）
 
 | # | 情境 | 恢復時間 | RestartCount | 判定 |
 |---|---|---|---|---|
