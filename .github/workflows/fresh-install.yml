@@ -1,11 +1,19 @@
-# .github/workflows/fresh-install.yml: clean first installs on fresh GitHub-hosted runners, as on new
+# .github/workflows/fresh-install.yml: first installs on fresh GitHub-hosted runners, as on new
 # devices: rootless podman 4.9 with netavark and aardvark-dns under systemd --user, then one
-# `scripts/install.sh --yes` per runner (tests/fresh-install-ci.sh). Six runners at once: the failure
-# this guards against (admin-sync could not resolve omnigent-postgres for 20 to 50 s right after the
-# runner container joined the network) came in 3 of 4 clean installs. The lint job runs shellcheck
-# on the changed scripts and the database-wait unit tests. No repository secret is used; the
-# passwords the install generates stay on the disposable runner and are masked in the log.
-# Runs on a push to the branch that introduced it, or by hand.
+# `scripts/install.sh --yes` per runner (tests/fresh-install-ci.sh).
+#
+# The failure this guards against: right after the runner container joined the omnigent network,
+# new processes in omnigent-server could not resolve omnigent-postgres for 20 to 50 s, so
+# admin-sync stopped the install with OperationalError (3 of the first 4 clean installs; it comes
+# and goes with the network bridge's MAC address, which netavark before 1.9 lets a joining
+# container change). So, besides the clean installs:
+#   stall     the same outage on purpose: aardvark-dns is paused for 45 s as soon as admin-sync
+#             starts; admin-sync must wait it out and the install must pass;
+#   baseline  the same stall with admin-sync from before this change (main at 107d1520): the
+#             install must fail at the admin settings with OperationalError, as on those runners.
+# The lint job runs shellcheck on the changed scripts and the database-wait unit tests. No
+# repository secret is used; the passwords the install generates stay on the disposable runner and
+# are masked in the log. Runs on a push to the branch that introduced it, or by hand.
 name: fresh-install
 
 on:
@@ -37,18 +45,28 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_database_wait.py' -v
 
   install:
-    name: clean install ${{ matrix.run }}
-    runs-on: ubuntu-24.04          # apt podman 4.9.3, systemd 255: as on the WOOWTECH hosts
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04          # apt podman 4.9.3, netavark 1.4, systemd 255
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        run: [1, 2, 3, 4, 5, 6]
+        include:
+          - {name: 'clean install 1', job: 1, stall: 0, baseline: ''}
+          - {name: 'clean install 2', job: 2, stall: 0, baseline: ''}
+          - {name: 'clean install 3', job: 3, stall: 0, baseline: ''}
+          - {name: 'clean install 4', job: 4, stall: 0, baseline: ''}
+          - {name: 'clean install 5', job: 5, stall: 0, baseline: ''}
+          - {name: 'name lookups stall 45 s (1)', job: 6, stall: 45, baseline: ''}
+          - {name: 'name lookups stall 45 s (2)', job: 7, stall: 45, baseline: ''}
+          - {name: 'before this change: same stall', job: 8, stall: 45, baseline: 107d1520b9ad28faa461846e2180525a30169481}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: A clean first install on a fresh runner
+      - name: A first install on a fresh runner
         env:
-          FRESH_INSTALL_JOB: ${{ matrix.run }}
+          FRESH_INSTALL_JOB: ${{ matrix.job }}
+          FRESH_INSTALL_STALL: ${{ matrix.stall }}
+          FRESH_INSTALL_BASELINE: ${{ matrix.baseline }}
         run: bash tests/fresh-install-ci.sh

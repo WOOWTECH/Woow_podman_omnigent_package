@@ -10,6 +10,17 @@
 #    database) and ends with tests/smoke.sh.
 # 3. Afterwards scripts/admin-sync.sh status must report the admin account with the stored
 #    password. Whether admin-sync had to wait is reported from its own lines.
+#
+# Variants (environment):
+#   FRESH_INSTALL_STALL=SECONDS    the failure on purpose: as soon as admin-sync starts,
+#                                  aardvark-dns (the name server of the omnigent network) is
+#                                  paused for that long, so name lookups from inside the containers
+#                                  time out ("Temporary failure in name resolution"), as they did
+#                                  for 20 to 50 s on the runners that found the failure; admin-sync
+#                                  must wait it out and the install must pass
+#   FRESH_INSTALL_BASELINE=COMMIT  with a stall: admin-sync from COMMIT (before the fix) instead;
+#                                  the install must then fail at the admin settings with
+#                                  OperationalError, as on those runners: the stall reproduces it
 # The passwords install.sh generates stay on the runner and are never printed; once the install
 # returns they are also masked in the job log, before anything else is printed. Results:
 # $RUNNER_TEMP/fresh-install/result.json and a row in the job summary.
@@ -23,7 +34,14 @@ die() {
   die 'requires a disposable GitHub-hosted Linux runner'
 [[ $(id -u) != 0 ]] || die 'requires a non-root user'
 job=${FRESH_INSTALL_JOB:-1}
-[[ $job =~ ^[0-9]+$ ]] || die 'FRESH_INSTALL_JOB must be a number'
+stall=${FRESH_INSTALL_STALL:-0}
+baseline=${FRESH_INSTALL_BASELINE:-}
+[[ $job =~ ^[0-9]+$ && $stall =~ ^[0-9]+$ ]] || die 'FRESH_INSTALL_JOB and FRESH_INSTALL_STALL must be numbers'
+[[ -z $baseline || ($baseline =~ ^[0-9a-f]{40}$ && $stall != 0) ]] ||
+  die 'FRESH_INSTALL_BASELINE must be a full commit id and needs FRESH_INSTALL_STALL'
+kind=clean
+((stall == 0)) || kind=stall
+[[ -z $baseline ]] || kind=baseline
 out=${RUNNER_TEMP:?}/fresh-install
 mkdir -p "$out"
 stamp() { # prefix every line with the time, for the timeline of the install
@@ -32,10 +50,10 @@ stamp() { # prefix every line with the time, for the timeline of the install
 }
 
 # ---- 1. a fresh rootless podman host ---------------------------------------------------------
-echo '== 1. fresh host'
-sudo apt-get update -qq >"$out/apt.log" 2>&1
-if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq podman netavark aardvark-dns uidmap \
-  slirp4netns fuse-overlayfs dbus-user-session jq curl iproute2 >>"$out/apt.log" 2>&1; then
+echo "== 1. fresh host (install $job: $kind)"
+{ sudo apt-get update -qq; } >"$out/apt.log" 2>&1
+if ! { sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq podman netavark aardvark-dns uidmap \
+  slirp4netns fuse-overlayfs dbus-user-session jq curl iproute2; } >>"$out/apt.log" 2>&1; then
   tail -n 40 "$out/apt.log"
   die 'apt-get install failed'
 fi
@@ -59,6 +77,7 @@ if ! podman unshare true 2>/dev/null; then
   podman unshare true || die 'rootless podman cannot create a user namespace'
 fi
 [[ $(podman info --format '{{.Host.NetworkBackend}}') == netavark ]] || die 'the network backend is not netavark'
+systemctl --user enable --now podman.socket >/dev/null 2>&1 || die 'podman.socket did not start'
 # PostgreSQL is pulled by digest: such pulls may come from Google's public Docker Hub mirror (the
 # digest identifies the content either way). Tag pulls, like the runner image's base, go to docker.io.
 mkdir -p "$HOME/.config/containers/registries.conf.d"
@@ -79,23 +98,61 @@ for name in omnigent-postgres-password omnigent-database-url omnigent-admin-pass
   ! podman secret exists "$name" || die "secret $name already exists"
 done
 [[ ! -e $HOME/.config/omnigent ]] || die 'omnigent settings already exist'
-printf '%s; %s; %s\n' "$(podman --version)" "$(systemctl --version | head -n1)" "$(dpkg-query -W aardvark-dns | tr '\t' ' ')"
+printf '%s; %s; %s; %s\n' "$(podman --version)" "$(systemctl --version | head -n1)" \
+  "$(dpkg-query -W netavark | tr '\t' ' ')" "$(dpkg-query -W aardvark-dns | tr '\t' ' ')"
+if [[ -n $baseline ]]; then
+  git -C "$REPO" fetch -q --depth=1 origin "$baseline" || die "cannot fetch $baseline"
+  git -C "$REPO" checkout -q FETCH_HEAD -- scripts/admin-sync.py scripts/admin-sync.sh ||
+    die "cannot check out admin-sync from $baseline"
+  echo "baseline: scripts/admin-sync.py and scripts/admin-sync.sh from $baseline (before the fix)"
+fi
 
 # ---- 2. the first install ------------------------------------------------------------------------
-echo '== 2. scripts/install.sh --yes'
+inject_stall() { # inject_stall <seconds>: as soon as admin-sync starts, pause aardvark-dns for that long
+  local pid='' i
+  for ((i = 0; i < 12000; i++)); do # 10 minutes at most, and never after install.sh returned
+    [[ ! -e $out/install.done ]] || break
+    if pgrep -u "$uid" -f 'scripts/admin-sync\.sh sync' >/dev/null; then
+      pid=$(pgrep -u "$uid" -x aardvark-dns | head -n1)
+      break
+    fi
+    sleep 0.05
+  done
+  if [[ -z $pid ]]; then
+    echo 'stall: admin-sync did not start or aardvark-dns was not found; nothing was injected'
+    return 1
+  fi
+  kill -STOP "$pid" || return 1
+  : >"$out/stall.started"
+  echo "stall: aardvark-dns paused for $1 s, so name lookups on the omnigent network time out"
+  sleep "$1"
+  kill -CONT "$pid"
+  echo 'stall: aardvark-dns answers again'
+}
+echo "== 2. scripts/install.sh --yes"
+injector=''
+if ((stall > 0)); then
+  inject_stall "$stall" | stamp &
+  injector=$!
+fi
 start=$SECONDS
-bash "$REPO/scripts/install.sh" --yes 2>&1 | stamp | tee "$out/install.log"
+bash "$REPO/scripts/install.sh" --yes 2>&1 </dev/null | stamp | tee "$out/install.log"
 rc=${PIPESTATUS[0]}
 seconds=$((SECONDS - start))
+: >"$out/install.done"
 for name in omnigent-postgres-password omnigent-admin-password omnigent-runner-password omnigent-database-url; do
   value=$(podman secret inspect --showsecret --format '{{.SecretData}}' "$name" 2>/dev/null) || continue
   [[ -z $value ]] || printf '::add-mask::%s\n' "$value"
 done
 value=''
+# A stall that began runs to its end (aardvark-dns must answer again); one that did not begin is called off.
+[[ -z $injector ]] || wait "$injector"
 echo "install.sh exit status $rc after $seconds s"
 
 # ---- 3. what happened ----------------------------------------------------------------------------
 echo '== 3. result'
+injected=no
+[[ -e $out/stall.started ]] && injected=yes
 waits=$(grep -c 'admin-sync: waiting for the database: ' "$out/install.log")
 answered=$(grep -m1 -o 'the database answered after .*' "$out/install.log")
 error=$(grep -m1 -o 'ERROR: .*' "$out/install.log")
@@ -108,16 +165,19 @@ status_ok=no
 if jq -e '.ok == true and .exists == true and .is_admin == true and .password == "current"' >/dev/null 2>&1 <<<"$status"; then
   status_ok=yes
 fi
-jq -n --argjson job "$job" --argjson rc "$rc" --argjson seconds "$seconds" --argjson waits "$waits" \
+jq -n --argjson job "$job" --arg kind "$kind" --argjson stall "$stall" \
+  --arg injected "$injected" --argjson rc "$rc" --argjson seconds "$seconds" --argjson waits "$waits" \
   --arg answered "$answered" --arg error "$error" --arg status_ok "$status_ok" \
   --argjson admin "$admin" --argjson status "$status" \
-  '{job: $job, install_rc: $rc, install_seconds: $seconds, admin_sync_wait_lines: $waits,
-    database_answered: $answered, install_error: $error, admin_sync: $admin, admin_status: $status,
-    admin_status_ok: ($status_ok == "yes")}' | tee "$out/result.json"
+  '{job: $job, kind: $kind, stall_seconds: $stall, stall_injected: ($injected == "yes"),
+    install_rc: $rc, install_seconds: $seconds, admin_sync_wait_lines: $waits, database_answered: $answered,
+    install_error: $error, admin_sync: $admin, admin_status: $status, admin_status_ok: ($status_ok == "yes")}' |
+  tee "$out/result.json"
 {
-  echo '| Install | install.sh exit | Time | admin-sync waits | Database answered | Admin account |'
-  echo '| --- | --- | --- | --- | --- | --- |'
-  printf '| %s | %s | %s s | %s | %s | %s |\n' "$job" "$rc" "$seconds" "$waits" "${answered:-at once}" "$status_ok"
+  echo '| Install | Kind | Stall injected | install.sh exit | Time | admin-sync waits | Database answered | Admin account |'
+  echo '| --- | --- | --- | --- | --- | --- | --- | --- |'
+  printf '| %s | %s | %s | %s | %s s | %s | %s | %s |\n' "$job" "$kind" "$injected" "$rc" "$seconds" "$waits" \
+    "${answered:-at once}" "$status_ok"
 } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 if ((rc != 0)); then
@@ -127,7 +187,22 @@ if ((rc != 0)); then
     echo "--- journal: $unit.service (last 60 lines)"
     sudo journalctl --no-pager -o short-iso -n 60 "_UID=$uid" "_SYSTEMD_USER_UNIT=$unit.service" 2>&1
   done
-  die "install.sh exited $rc"
 fi
-[[ $status_ok == yes ]] || die 'admin-sync status does not report the admin account with the stored password'
-echo "PASS clean install $job: install.sh exited 0 in $seconds s; admin-sync waited ${waits} time(s)"
+case $kind in
+  baseline)
+    [[ $injected == yes ]] || die 'the stall was not injected'
+    ((rc != 0)) || die 'the admin-sync from before the fix passed through the stall: it does not reproduce the defect'
+    grep -q 'could not apply the admin settings (OperationalError)' "$out/install.log" ||
+      die "the install failed, but not at the admin settings with OperationalError: $error"
+    echo "PASS baseline $job: with admin-sync from $baseline the stall breaks the install (OperationalError), as on the clean runners"
+    ;;
+  *)
+    ((rc == 0)) || die "install.sh exited $rc"
+    [[ $status_ok == yes ]] || die 'admin-sync status does not report the admin account with the stored password'
+    if [[ $kind == stall ]]; then
+      [[ $injected == yes ]] || die 'the stall was not injected'
+      if ((waits == 0)) || [[ -z $answered ]]; then die 'admin-sync did not report waiting for the database'; fi
+    fi
+    echo "PASS install $job ($kind): install.sh exited 0 in $seconds s; admin-sync waited $waits time(s)${answered:+; $answered}"
+    ;;
+esac
