@@ -109,7 +109,9 @@ ql_assert_match OMNIGENT_PORT "$PORT" '[1-9][0-9]{0,4}'
 # Rendered into Environment=: Quadlet splits on blanks, systemd would expand "$NAME" and "%x".
 ql_assert_match OMNIGENT_ACCOUNTS_BASE_URL "$(ql_env_get OMNIGENT_ACCOUNTS_BASE_URL)" '(https?://[^[:space:]"'"'"'\\$%]+)?'
 ql_assert_match OMNIGENT_MCP_PUBLIC_BASE_URL "$(ql_env_get OMNIGENT_MCP_PUBLIC_BASE_URL "")" '(https?://[^[:space:]"'"'"'\\$%]+)?'
-ql_assert_match OMNIGENT_FEATURES "$(ql_env_get OMNIGENT_FEATURES usage_page,harness_install)" '(-?[a-z][a-z0-9_]*(,-?[a-z][a-z0-9_]*)*)?'
+# Names of at most 64 characters, as scripts/settings.py and the PaaS service settings take them (Omnigent refuses to
+# start with a name it does not know, so a longer one never ran).
+ql_assert_match OMNIGENT_FEATURES "$(ql_env_get OMNIGENT_FEATURES usage_page,harness_install)" '(-?[a-z][a-z0-9_]{0,63}(,-?[a-z][a-z0-9_]{0,63})*)?'
 ql_assert_match OMNIGENT_ADMIN_USERNAME "$USER_NAME" '[A-Za-z0-9][A-Za-z0-9._@-]{0,63}'
 ql_assert_match OMNIGENT_RUNNER_USERNAME "$RUNNER_USER" '[a-z0-9][a-z0-9._-]{0,63}'
 [[ $RUNNER_USER != "$USER_NAME" ]] || ql_die 'OMNIGENT_RUNNER_USERNAME must differ from the admin username'
