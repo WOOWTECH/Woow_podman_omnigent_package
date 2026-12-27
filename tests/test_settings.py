@@ -369,12 +369,17 @@ class SettingsContract(unittest.TestCase):
         cases = {"Usage_Page\uff0c-Automations, usage_page,": "usage_page,-automations",
                  "a" * 64 + ",-session_orchestration": "a" * 64 + ",-session_orchestration",
                  ",".join(f"f{i}" for i in range(32)) + ",f0": ",".join(f"f{i}" for i in range(32)),
-                 "": ""}
+                 "usage_page\uff0ccanvas": "usage_page,canvas",
+                 # Repeats across both separators count once toward the 32 names.
+                 "\uff0c".join(f"f{i}" for i in range(32)) + ",F0\uff0c f31 ": ",".join(f"f{i}" for i in range(32)),
+                 "\uff0c, \uff0c": "", "": ""}
         for value, stored in cases.items():
             with self.subTest(value=value):
                 self.assertEqual(settings_module.check_features(value), stored)
         for value, code in (("a" * 65, "features-invalid"), ("-a" + "b" * 63 + "c", "features-invalid"),
                             (",".join(f"f{i}" for i in range(33)), "features-too-many"),
+                            ("\uff0c".join(f"f{i}" for i in range(33)), "features-too-many"),
+                            ("a\uff0c" * 513, "features-invalid"), ("usage_page\u3001canvas", "features-invalid"),
                             ("\u212aelvin", "features-invalid"), ("usage_page,", None)):
             with self.subTest(value=value):
                 if code is None:
