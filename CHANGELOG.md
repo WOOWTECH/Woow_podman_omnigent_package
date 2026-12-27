@@ -3,6 +3,14 @@
 Versions are `<omnigent version>-<package revision>`, the same string as `VERSION` and the tag
 of the runner image.
 
+## Unreleased
+
+- A settings request that names settings whose values are already stored (for example the same
+  feature flags written with full-width commas or in upper case) is now answered with `no-change`
+  （「設定沒有變更。」）instead of `bound-action-required` and its "update Cockpit" guidance. Only the
+  empty request `apply {}` is still refused with `bound-action-required`. Nothing is written in
+  either case.
+
 ## 0.21.0-5 — 2026-12-12
 
 - **Install WOOWTECH Cockpit 2026.12.12.1 or later on the host first.** Its settings page

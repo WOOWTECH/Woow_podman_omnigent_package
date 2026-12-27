@@ -134,7 +134,7 @@ scripts/settings.py show-password                         # 只在保存的密�
 `apply` 先檢查所有值，把新管理員密碼存進 `omnigent-admin-password`，再以使用者 systemd 的暫時服務
 （`omnigent-settings-apply`）執行 `scripts/install.sh --set …`，所以關閉瀏覽器不會中斷。進度與結果在
 `~/.local/state/omnigent/settings-apply.json`（紀錄：`settings-apply.log`），都不含密碼。
-送 `{}` 或沒有實際變更的設定會被拒絕；重試及同步管理員必須使用綁定作業的明確動作。
+送 `{}` 會以 `bound-action-required` 拒絕（重試及同步管理員必須使用綁定作業的明確動作）；有指定設定但值都和目前相同時，會以 `no-change` 回覆「設定沒有變更。」。
 舊版 Cockpit 無法執行這兩個動作，請先把 Cockpit 更新到 2026.12.12.1 以上、再更新本套件，重新讀取設定後選擇對應動作。
 舊版 Cockpit 配舊套件仍可能以空請求重播，升級前請勿使用該操作。
 

@@ -540,9 +540,9 @@ MIT
 
 The settings lock serializes requests; the last-run identity and, for admin sync, account state are checked again
 while holding it. An old package does not implement `action` and must be treated as unsupported, never retried via
-`{}`. The new package refuses unbound `apply {}` and other requests with no effective changes with
-`bound-action-required`, including when an old UI or helper sends one; the old UI displays the accompanying
-upgrade guidance. Normal apply requests with actual changes continue to work. Old Cockpit
+`{}`. The new package refuses unbound `apply {}` with `bound-action-required`, including when an old UI or helper
+sends one; the old UI displays the accompanying upgrade guidance. A request that names settings whose values are
+already stored is answered with `no-change`. Normal apply requests with actual changes continue to work. Old Cockpit
 versions therefore cannot retry a failed run or synchronize saved admin credentials with this package: upgrade
 Cockpit to `2026.12.12.1` or later (the bound-action UI and helper), reload the settings page, then explicitly
 select the observed action.
