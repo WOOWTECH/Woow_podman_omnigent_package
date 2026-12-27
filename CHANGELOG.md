@@ -3,6 +3,18 @@
 Versions are `<omnigent version>-<package revision>`, the same string as `VERSION` and the tag
 of the runner image.
 
+## Unreleased
+
+- **First installs no longer fail at the admin settings when the database name does not resolve
+  yet.** `scripts/admin-sync.sh sync` (run by `install.sh`) first waits until a new process in
+  omnigent-server resolves the database host and reaches its port, at most
+  `OMNIGENT_ADMIN_SYNC_DB_WAIT` seconds (default 120), and logs each failed try; after that it
+  stops with code `database-unreachable` before reading or writing anything. On clean GitHub
+  runners 3 of 4 first installs had failed with `could not apply the admin settings
+  (OperationalError)`: lookups of omnigent-postgres from new processes in omnigent-server failed for
+  20 to 50 s after the runner container joined the network, while `/health` already answered.
+  `status` never waits.
+
 ## 0.21.0-5 — 2026-12-12
 
 - **Install WOOWTECH Cockpit 2026.12.12.1 or later on the host first.** Its settings page

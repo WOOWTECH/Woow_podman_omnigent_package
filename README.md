@@ -167,6 +167,12 @@ later change wins, as in the add-on (0.1.29):
   on the server volume (an Omnigent password hash, never the password; it is in backups). The
   first `install.sh` after updating from 0.21.0-3 has no record: a different password is then
   kept and the stored one recorded as applied.
+- Before it reads or changes the account, `scripts/admin-sync.sh sync` waits until a new process
+  in omnigent-server resolves the database host and reaches its port, at most
+  `OMNIGENT_ADMIN_SYNC_DB_WAIT` seconds (default 120; 0 skips the wait). On a first install,
+  lookups of omnigent-postgres can fail for a while right after the runner container joins the
+  network, although `/health` already answers. Each failed try is logged; after the bound it
+  stops with `database-unreachable` and changes nothing.
 
 **Settings → Sharing** in the web UI (admins only) overrides the server's sharing defaults
 while it runs: the sharing mode, public access, the most a public link may do, and which new

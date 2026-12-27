@@ -594,6 +594,8 @@ class LifecycleTests(unittest.TestCase):
 
 # scripts/admin-sync.py and scripts/settings.py: the scripts-ci step discovers only this file.
 from test_settings import AdminSyncDecisions, AdminSyncMain, SettingsContract  # noqa: E402,F401
+# admin-sync waits for its database before it applies the settings (first installs).
+from test_database_wait import AdminSyncShellWait, AdminSyncWaitMain, DatabaseWait  # noqa: E402,F401
 
 
 if __name__ == "__main__":

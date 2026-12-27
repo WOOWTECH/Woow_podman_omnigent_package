@@ -1,0 +1,54 @@
+# .github/workflows/fresh-install.yml: clean first installs on fresh GitHub-hosted runners, as on new
+# devices: rootless podman 4.9 with netavark and aardvark-dns under systemd --user, then one
+# `scripts/install.sh --yes` per runner (tests/fresh-install-ci.sh). Six runners at once: the failure
+# this guards against (admin-sync could not resolve omnigent-postgres for 20 to 50 s right after the
+# runner container joined the network) came in 3 of 4 clean installs. The lint job runs shellcheck
+# on the changed scripts and the database-wait unit tests. No repository secret is used; the
+# passwords the install generates stay on the disposable runner and are masked in the log.
+# Runs on a push to the branch that introduced it, or by hand.
+name: fresh-install
+
+on:
+  push:
+    branches: [fix/fresh-install-db-wait-20261227]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fresh-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck -x scripts/admin-sync.sh scripts/install.sh tests/fresh-install-ci.sh
+      - name: Database wait unit tests
+        run: python3 -m unittest discover -s tests -p 'test_database_wait.py' -v
+
+  install:
+    name: clean install ${{ matrix.run }}
+    runs-on: ubuntu-24.04          # apt podman 4.9.3, systemd 255: as on the WOOWTECH hosts
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: A clean first install on a fresh runner
+        env:
+          FRESH_INSTALL_JOB: ${{ matrix.run }}
+        run: bash tests/fresh-install-ci.sh

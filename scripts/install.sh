@@ -231,6 +231,11 @@ curl -sS -m 10 "$BASE/v1/info" | jq -e '.needs_setup == false' >/dev/null \
 # server reads them only on its first start); the later change wins: a password changed in
 # Omnigent since the secret was last applied is kept. OMNIGENT_ADMIN_SYNC_TYPED=1 (the settings
 # page, after the owner typed a password) applies the secret even if it was used before.
+# /health answering does not mean a NEW process in omnigent-server can reach the database: on a
+# first install, lookups of omnigent-postgres failed for 20 to 50 s after the runner container
+# joined the network (the server kept the connections it opened at its start). admin-sync
+# therefore waits first, at most OMNIGENT_ADMIN_SYNC_DB_WAIT seconds (default 120), and reports
+# each failed try; after that it fails as database-unreachable, before anything is written.
 sync_args=(sync)
 [[ ${OMNIGENT_ADMIN_SYNC_TYPED:-0} != 1 ]] || sync_args+=(--typed)
 (umask 077 && mkdir -p -- "${ADMIN_SYNC_RESULT%/*}") || ql_die "cannot create ${ADMIN_SYNC_RESULT%/*}"
