@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/converge.sh: bring a HAND-INSTALLED omnigent Quadlet deployment (woowtechopenclaw)
+# scripts/converge.sh: bring a HAND-INSTALLED omnigent Quadlet deployment (the reference machine)
 # onto the units this repo ships, with the evidence an operator needs around it.
 #
 #   scripts/converge.sh [--check] [--yes] [--no-auto-rollback] [--pi-state private|shared]
@@ -16,11 +16,11 @@
 #
 # THIS IS NOT A MIGRATION, and there is deliberately no migrate-legacy.sh here. The stack is
 # already Quadlet: the container names, the volumes (omnigent-postgres-data,
-# omnigent-server-data) and the network (omnigent) that openclaw's hand-written units declare
+# omnigent-server-data) and the network (omnigent) that the reference machine's hand-written units declare
 # are exactly the ones this repo declares, so there is nothing to adopt by rename and no legacy
 # container to keep. Converging IS `scripts/install.sh`: ql_install_files backs up each foreign
 # file with our name before writing ours, and ql_apply_units restarts only the units whose file
-# actually changed. That is the path Woow_podman_pi_agent_package took on toypark1234 (a
+# actually changed. That is the path Woow_podman_pi_agent_package took on the second host (a
 # hand-edited pi-web.container with literal /home/<user> paths, repointed at %h/%t for 1.5 s of
 # downtime), and its README calls it "Converging a hand-edited install".
 #
@@ -29,7 +29,7 @@
 #   2 a named report of WHAT drifted, per file, before anything is restarted
 #   3 a checksummed backup taken first: pg_dump, both volume exports, the unit files, the
 #     podman inspects
-#   4 the secret adoption openclaw needs - its POSTGRES_PASSWORD and OMNIGENT_ADMIN_PASSWORD
+#   4 the secret adoption the reference machine needs - its POSTGRES_PASSWORD and OMNIGENT_ADMIN_PASSWORD
 #     are spelled into the unit files, and the repo's units read podman secrets instead. An
 #     adopted Postgres volume only opens with the password it was initialised with, so this has
 #     to happen before install.sh, and install.sh refuses to run without it (by design).
