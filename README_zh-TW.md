@@ -231,14 +231,15 @@ scripts/upgrade.sh
 升級，請依[升級與完整回復流程](docs/mcp-upgrade-rollback.md)操作。
 套件已固定來源 `459340b` 的 WOOW 通用 server `tag@digest`，並原樣納入 producer receipt
 `config/server-image.json`，記錄來源 commit、wheel/UI hash、架構與 CI run。dry-run 檢查這些資料，container smoke 另外比對實際映像與
-映像內 receipt。套件修訂為 0.21.0-5；核心與 host 維持 0.21.0、Pi 維持 0.85.1、runner 基底維持原樣。
+映像內 receipt。套件修訂為 0.21.0-6；核心與 host 維持 0.21.0、Pi 維持 0.85.1、runner 基底維持原樣。
 WOOW server 的 build tag 不需要與上游版號字串相同。
 
-從 0.21.0-4 升級時，server 映像 pin 與資料庫結構不變；runner 標籤改為 0.21.0-5，主機若沒有此映像
-會在主機上建置，升級可能重新啟動服務。請先在主機安裝 WOOWTECH Cockpit 2026.12.12.1 以上版本（在
-Cockpit 的 checkout 執行 `scripts/manage.py install`）並重新讀取設定頁，再升級本套件；舊版 Cockpit
-無法對新版套件重試或同步保存的管理員密碼。舊套件本身仍接受有歧義的空請求。在真實主機上從 0.21.0-4
-升級及回復尚未驗證；CI 的拋棄式驗收是從 0.21.0-2 升級。
+從 0.21.0-5 升級時，server 映像 pin、資料庫結構與 runner 映像內容（`Containerfile.runner`、`rootfs/`）
+都不變，只有主機上的腳本改變；runner 標籤改為 0.21.0-6，主機若沒有此映像會在主機上建置（大多沿用
+0.21.0-5 映像的建置快取），升級可能重新啟動服務。從 0.21.0-4 升級時，請先在主機安裝 WOOWTECH Cockpit
+2026.12.12.1 以上版本（在 Cockpit 的 checkout 執行 `scripts/manage.py install`）並重新讀取設定頁，再升級
+本套件；舊版 Cockpit 無法對新版套件重試或同步保存的管理員密碼。舊套件本身仍接受有歧義的空請求。在真實
+主機上回復尚未驗證；CI 的拋棄式驗收是從 0.21.0-2 升級。
 
 `upgrade.sh` 先保存舊 units，再執行 `backup.sh --stop --include-secrets`。失敗時放回舊 units，
 **保持 runner/server 停止**，印出對應的 `restore.sh --with-secrets` 指令。必須同時還原資料庫、
