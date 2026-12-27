@@ -310,6 +310,11 @@ def cmd_apply() -> int:
     with settings_lock():
         changes, password = parse_request(raw, read_env())
         if not changes and not password:
+            if json.loads(raw):
+                # It names settings, all of them with the values they already have (the same feature names in
+                # another spelling, say): nothing to do, as every other settings engine answers. Only the empty
+                # request is what an old Cockpit page sent to retry a run or sync the admin account.
+                raise Refusal("no-change", "nothing to change: the settings already have these values")
             raise Refusal("bound-action-required", "此操作需要新版 Cockpit：請更新 Cockpit 和 Omnigent 套件，重新讀取設定後選擇重試或管理員動作。")
         return apply_locked(changes, password)
 
