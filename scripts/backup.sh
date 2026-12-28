@@ -18,7 +18,8 @@
 #
 # Contents: omnigent-<ts>.dump (pg_dump -Fc: accounts, policies, sessions), an export of
 # omnigent-server-data, an export of omnigent-pi-data in private mode, and a copy of the env
-# file plus installed units/checkpoint hashes. Everything is 0600 in a 0700 directory.
+# file plus installed units/checkpoint hashes, and the settings page's apply state
+# (settings-apply.json, never a password) for restore.sh. Everything is 0600 in a 0700 directory.
 # Restore requires those exact units/env installed first; see docs/mcp-upgrade-rollback.md.
 # pi-agent-data (shared mode) belongs to Woow_podman_pi_agent_package and is not backed up here.
 # shellcheck source-path=SCRIPTDIR
@@ -37,7 +38,7 @@ while (($#)); do
     --dest) dest=${2:?--dest needs a directory}; shift ;;
     --include-secrets) include_secrets=1 ;;
     --stop) stop=1 ;;
-    -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,23p' "$0"; exit 0 ;;
     *) ql_die "unknown option $1 (see --help)" ;;
   esac
   shift
@@ -61,6 +62,9 @@ if ((include_secrets)); then
   python3 "$REPO/scripts/backup-checkpoint.py" save-secrets --backup "$out" \
     || ql_die "cannot capture all required secrets; no writers stopped"
 fi
+# What the settings page reports about the last apply, as it describes this checkpoint (restore.sh).
+python3 "$REPO/scripts/settings.py" restore save "$out/settings-apply.json" >/dev/null \
+  || ql_warn "could not save the settings apply state; a restore of this backup will not show it"
 
 resume_units=()
 start_stopped() {

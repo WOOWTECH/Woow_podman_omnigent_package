@@ -11,6 +11,9 @@ Omnigent > Settings) uses it; it works from a shell too.
   scripts/settings.py show-password   print the admin password, only while it is the password of
                                       the admin account (not after a change in Omnigent)
   scripts/settings.py run             (internal) the background apply
+  scripts/settings.py restore save FILE|check|begin NAME|end ID [FILE]
+                                      (internal) scripts/backup.sh keeps the apply state in the backup;
+                                      scripts/restore.sh brings it back (see below)
 
   Home Assistant option   here
   admin_username          OMNIGENT_ADMIN_USERNAME        in ~/.config/omnigent/omnigent.env
@@ -26,6 +29,17 @@ restarts only what changed, applies the admin settings (scripts/admin-sync.sh: t
 wins, as in the add-on 0.1.29) and runs tests/smoke.sh. A password typed here is applied even
 if it was used before. Its progress and result are in ~/.local/state/omnigent/settings-apply.json
 (log: settings-apply.log next to it); neither ever holds a password.
+
+scripts/restore.sh brings back the settings of its backup, so an apply made after that backup no
+longer describes the installation. scripts/backup.sh saves the apply state as it was then
+(settings-apply.json in the backup directory). Restore refuses to start while an apply is queued or
+running; once it has checked the backup and passed its confirmation, the apply state becomes
+{"state": "idle", "restore": {"id", "backup", "started_at"}}, so neither the page nor a retry acts on an
+apply from after the backup while the data is replaced. When the restore has completed (smoke test
+passed) the saved state comes back with "restore" (now with finished_at) added; a saved apply that
+was queued or running is "interrupted", never "succeeded". A backup without a readable saved state
+(made by 0.21.0-6 or earlier) leaves the neutral state, with finished_at. A failed restore leaves the
+neutral state without finished_at.
 
 Output: one JSON object; on a refusal {"ok": false, "code", "field"?, "error"} and exit 1.
 """
@@ -74,6 +88,10 @@ UNSAFE = re.compile(r"[\s\"'\\$`%]")
 MIN_PASSWORD, MAX_PASSWORD = 8, 1024
 RUN_LIMIT_SECONDS = 1500
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}\Z")
+RESTORE_ID = re.compile(r"[0-9a-f]{32}\Z")
+RESTORE_LOCK_WAIT = 120
+SAVED_STATE_LIMIT = 256 * 1024
+APPLY_STATES = ("idle", "queued", "running", "succeeded", "failed", "interrupted")
 BOUND_ACTIONS_VERSION = 1
 
 
@@ -320,15 +338,20 @@ def cmd_apply() -> int:
 
 
 @contextlib.contextmanager
-def settings_lock():
+def settings_lock(wait: float = 0):
     """Serialize every apply/action through validation, state check, request write and unit launch."""
     STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(STATE_DIR / "settings.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Refusal("busy", "another settings operation is being prepared") from None
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Refusal("busy", "another settings operation is being prepared") from None
+                time.sleep(0.5)
         yield
     finally:
         os.close(fd)
@@ -465,6 +488,71 @@ def cmd_run() -> int:
     return 0 if code == 0 else 1
 
 
+def saved_apply_state(path: Path) -> dict | None:
+    """The apply state scripts/backup.sh saved, if it is one this script could have written; None otherwise.
+    A retry runs its plan (install.sh --set), so only the settings this script sets may appear in it."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > SAVED_STATE_LIMIT:
+            return None
+    except OSError:
+        return None
+    status = read_json(path)
+    if status is None or status.get("state") not in APPLY_STATES:
+        return None
+    if "id" in status and not (isinstance(status["id"], str) and RUN_ID.fullmatch(status["id"])):
+        return None
+    plan = status.get("set", {})
+    if not isinstance(plan, dict) or any(key not in FIELDS.values() or not isinstance(value, str) or len(value) > 2048
+                                         or UNSAFE.search(value) for key, value in plan.items()):
+        return None
+    changes = status.get("changes", [])
+    if not isinstance(changes, list) or any(name not in (*FIELDS, "admin_password") for name in changes):
+        return None
+    status.pop("restore", None)
+    if status["state"] in ("queued", "running"):
+        status["state"] = "interrupted"  # its unit is gone; what it changed is not known
+    return status
+
+
+def cmd_restore(argv: list[str]) -> int:
+    """(internal) save FILE: scripts/backup.sh keeps the current apply state. check: no apply is queued or running.
+    begin NAME: the same check, then the last apply is replaced with a neutral state naming the backup. end ID [FILE]:
+    the restore has completed; the state saved in FILE comes back (or the neutral one stays), marked finished, unless
+    something else (an apply started during the restore) has replaced the neutral state since."""
+    if len(argv) == 2 and argv[0] == "save":
+        status = read_json(STATUS)
+        if status is None:
+            return out({"ok": True, "saved": False})
+        write_private(Path(argv[1]), status)
+        return out({"ok": True, "saved": True})
+    if argv == ["check"]:
+        with settings_lock():
+            if unit_active():
+                raise Refusal("busy", "the settings are being applied; wait until that finishes, then restore")
+        return out({"ok": True})
+    if len(argv) == 2 and argv[0] == "begin":
+        with settings_lock():
+            if unit_active():
+                raise Refusal("busy", "the settings are being applied; wait until that finishes, then restore")
+            name = re.sub(r"[^A-Za-z0-9._-]", "_", argv[1])[:128] or "backup"
+            restore = {"id": secrets.token_hex(16), "backup": name, "started_at": now()}
+            write_private(STATUS, {"state": "idle", "restore": restore})
+            REQUEST.unlink(missing_ok=True)  # only a queued or running apply uses it, and none is
+        return out({"ok": True, "id": restore["id"]})
+    if len(argv) in (2, 3) and argv[0] == "end" and RESTORE_ID.fullmatch(argv[1]):
+        saved = saved_apply_state(Path(argv[2])) if len(argv) == 3 else None
+        with settings_lock(wait=RESTORE_LOCK_WAIT):
+            status = read_json(STATUS) or {}
+            restore = status.get("restore")
+            if status.get("state") != "idle" or not isinstance(restore, dict) or restore.get("id") != argv[1]:
+                return out({"ok": True, "kept": True})  # a later apply is the current state now
+            restore = {**restore, "finished_at": now()}
+            write_private(STATUS, {**saved, "restore": restore} if saved else {"state": "idle", "restore": restore})
+        return out({"ok": True, "state": saved["state"] if saved else "idle",
+                    "saved": "restored" if saved else "invalid" if len(argv) == 3 else "none"})
+    raise Refusal("input", "usage: settings.py restore save FILE|check|begin BACKUP_NAME|end RESTORE_ID [FILE]")
+
+
 def cmd_show_password() -> int:
     read_env()
     admin = admin_status()
@@ -480,11 +568,11 @@ def cmd_show_password() -> int:
 
 def main(argv: list[str]) -> int:
     commands = {"get": cmd_get, "apply": cmd_apply, "action": cmd_action, "run": cmd_run, "show-password": cmd_show_password}
-    if len(argv) != 1 or argv[0] not in commands:
+    if not argv or not (argv[0] == "restore" and len(argv) > 1 or len(argv) == 1 and argv[0] in commands):
         print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
         return 2
     try:
-        return commands[argv[0]]()
+        return cmd_restore(argv[1:]) if argv[0] == "restore" else commands[argv[0]]()
     except Refusal as refusal:
         data = {"ok": False, "code": refusal.code, "error": str(refusal)}
         if refusal.field:

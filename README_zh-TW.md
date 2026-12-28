@@ -134,6 +134,8 @@ scripts/settings.py show-password                         # 只在保存的密�
 `apply` 先檢查所有值，把新管理員密碼存進 `omnigent-admin-password`，再以使用者 systemd 的暫時服務
 （`omnigent-settings-apply`）執行 `scripts/install.sh --set …`，所以關閉瀏覽器不會中斷。進度與結果在
 `~/.local/state/omnigent/settings-apply.json`（紀錄：`settings-apply.log`），都不含密碼。
+`scripts/backup.sh` 會把這份狀態存進備份，`scripts/restore.sh` 會把它放回；還原後設定頁顯示的是備份當時的
+上次套用，不會是備份之後的套用。
 送 `{}` 會以 `bound-action-required` 拒絕（重試及同步管理員必須使用綁定作業的明確動作）；有指定設定但值都和目前相同時，會以 `no-change` 回覆「設定沒有變更。」。
 舊版 Cockpit 無法執行這兩個動作，請先把 Cockpit 更新到 2026.12.12.1 以上、再更新本套件，重新讀取設定後選擇對應動作。
 舊版 Cockpit 配舊套件仍可能以空請求重播，升級前請勿使用該操作。
@@ -238,8 +240,10 @@ WOOW server 的 build tag 不需要與上游版號字串相同。
 都不變，只有主機上的腳本改變；runner 標籤改為 0.21.0-6，主機若沒有此映像會在主機上建置（大多沿用
 0.21.0-5 映像的建置快取），升級可能重新啟動服務。從 0.21.0-4 升級時，請先在主機安裝 WOOWTECH Cockpit
 2026.12.12.1 以上版本（在 Cockpit 的 checkout 執行 `scripts/manage.py install`）並重新讀取設定頁，再升級
-本套件；舊版 Cockpit 無法對新版套件重試或同步保存的管理員密碼。舊套件本身仍接受有歧義的空請求。在真實
-主機上回復尚未驗證；CI 的拋棄式驗收是從 0.21.0-2 升級。
+本套件；舊版 Cockpit 無法對新版套件重試或同步保存的管理員密碼。舊套件本身仍接受有歧義的空請求。以這個方式
+從 0.21.0-5 升級到 0.21.0-6、依[完整回復流程](docs/mcp-upgrade-rollback.md#full-rollback)回到 0.21.0-5、
+再升級回去，已在一台拋棄式 amd64 VM（獨立 Pi 資料）上跑過一次；尚未在正式主機、arm64 或共用 Pi 資料模式上
+驗證。CI 的拋棄式驗收是從 0.21.0-2 升級。
 
 `upgrade.sh` 先保存舊 units，再執行 `backup.sh --stop --include-secrets`。失敗時放回舊 units，
 **保持 runner/server 停止**，印出對應的 `restore.sh --with-secrets` 指令。必須同時還原資料庫、
@@ -300,7 +304,8 @@ writers（包括 activating / auto-restart），確認程序、待執行 job 與
 `restore.sh` 在停止服務或刪除資料前，先驗證三個必要密碼、dump/archive checksum 與格式，
 並要求已安裝 units/env 與 checkpoint 完全相符，包括舊映像 pin 與 Pi 模式。請先依
 [完整回復流程](docs/mcp-upgrade-rollback.md#full-rollback)放回舊 units/env，再還原資料庫及 volumes。
-完成後啟動舊服務與 health timer，才執行 smoke。可無損讀取舊式原始 `secrets.env`，但缺少 units
+完成後啟動舊服務與 health timer，才執行 smoke。設定正在排隊或套用時 restore 會拒絕開始；還原後設定頁顯示
+備份裡保存的套用狀態（0.21.0-6 以前做的備份沒有保存，顯示為沒有上次套用）。可無損讀取舊式原始 `secrets.env`，但缺少 units
 checkpoint metadata 的備份會被拒絕；含 unit drop-in 的安裝也需另行驗證的備份流程。
 shared 模式的 `pi-agent-data` 屬於 pi-web 套件，這裡不備份也不還原。
 

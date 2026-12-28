@@ -203,6 +203,15 @@ restores units and immediately restarts services.
    started **before** the final smoke test, including when maintenance stopped it earlier.
    No units or env are rendered or overwritten by restore. The command asks for confirmation
    before replacing current data; do not add `--yes` without restoration authorization.
+
+   Run these commands from the candidate checkout you upgraded with. Its restore refuses to
+   start while a settings apply is queued or running and afterwards brings back the settings
+   apply state saved in the backup, so `scripts/settings.py get` and the Cockpit settings page
+   do not report an apply made after the checkpoint (packages up to `0.21.0-6` leave that state
+   as it was). When the restore has completed, check out the old package version in the same
+   checkout (`git checkout <old tag>`): the settings page runs `scripts/settings.py` from the
+   checkout recorded in `~/.config/omnigent/package-dir`, and an apply from the candidate
+   checkout would install the candidate units again.
 6. Verify the old image identity and migration head, original account passwords, sessions,
    items, artifacts, settings, paused automation state and runner registration. Confirm
    private Pi still works and the shared Pi owner's container ID/start time are unchanged.
@@ -233,8 +242,10 @@ an existing installation.
 
 For `0.21.0-5`, all four cells passed this sequence at `4a10597`, whose code the release ships
 unchanged; the `0.21.0-6` release pull request runs it again with B at its head. That covers
-disposable hosted runners upgrading from `0.21.0-2`, not an upgrade from `0.21.0-4` or `0.21.0-5`
-or a rollback on a real host.
+disposable hosted runners upgrading from `0.21.0-2`, not an upgrade from `0.21.0-4` or `0.21.0-5`.
+Separately, the README upgrade from `0.21.0-5` to `0.21.0-6`, the full rollback above back to
+`0.21.0-5` and the upgrade forward again were run once on a disposable amd64 VM in private Pi
+state; none of it has been run on a production host, on arm64 or in shared Pi state.
 
 1. Check out B at the PR's actual head SHA, assert `git rev-parse HEAD` matches the injected
    reviewed SHA, and separately check out A at
