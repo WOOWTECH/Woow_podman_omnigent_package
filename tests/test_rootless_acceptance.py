@@ -260,12 +260,16 @@ class InventoryTests(unittest.TestCase):
 
     def test_exact_private_and_shared_inventory(self):
         for mode in ("private", "shared"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory, \
-                 patch.dict(os.environ, {"OMNIGENT_ROOTLESS_PI_STATE": mode}):
-                rootless.inventory(self.make_checkpoint(directory, mode))
+            for settings_state in (False, True):
+                with self.subTest(mode=mode, settings_state=settings_state), tempfile.TemporaryDirectory() as directory, \
+                     patch.dict(os.environ, {"OMNIGENT_ROOTLESS_PI_STATE": mode}):
+                    path = self.make_checkpoint(directory, mode)
+                    if settings_state: (path / "settings-apply.json").write_text("{}")
+                    rootless.inventory(path)
 
     def test_inventory_rejects_external_extra_missing_duplicate_and_symlink_content(self):
-        for bad in ("external-tar", "external-unit", "extra-unit", "missing", "duplicate", "extra-dir", "symlink", "wrong-mode"):
+        for bad in ("external-tar", "external-unit", "extra-unit", "missing", "duplicate", "extra-dir", "symlink", "wrong-mode",
+                    "settings-symlink", "settings-dir"):
             with self.subTest(bad=bad), tempfile.TemporaryDirectory() as directory, \
                  patch.dict(os.environ, {"OMNIGENT_ROOTLESS_PI_STATE": "shared"}):
                 path = self.make_checkpoint(directory, "shared")
@@ -277,6 +281,8 @@ class InventoryTests(unittest.TestCase):
                 elif bad == "symlink":
                     (path / "omnigent.env").unlink()
                     (path / "omnigent.env").symlink_to("secrets.json")
+                elif bad == "settings-symlink": (path / "settings-apply.json").symlink_to("omnigent.env")
+                elif bad == "settings-dir": (path / "settings-apply.json").mkdir()
                 else:
                     metadata = json.loads((path / "checkpoint.json").read_text())
                     if bad == "wrong-mode": metadata["piState"] = "private"

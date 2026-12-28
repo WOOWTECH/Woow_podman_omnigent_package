@@ -199,6 +199,9 @@ def inventory(path):
         matches = list(path.glob(pattern))
         require(len(matches) == 1, "checkpoint inventory differs")
         expected.update((matches[0].name, matches[0].name + ".sha256"))
+    # The settings page's apply state; present once settings.py has applied something before the backup.
+    if (path / "settings-apply.json").is_file() and not (path / "settings-apply.json").is_symlink():
+        expected.add("settings-apply.json")
     require({p.name for p in path.iterdir()} == expected, "unexpected checkpoint content")
     require(all("pi-agent-data" not in key and "peer" not in key for key in metadata["units"]),
             "external shared resources entered checkpoint")

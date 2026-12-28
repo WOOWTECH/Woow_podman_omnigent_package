@@ -151,6 +151,8 @@ scripts/settings.py show-password                         # only while it is the
 runs `scripts/install.sh --set …` in a transient user unit (`omnigent-settings-apply`), so closing
 the browser does not stop it. Progress and result are in
 `~/.local/state/omnigent/settings-apply.json` (log: `settings-apply.log`), never with a password.
+`scripts/backup.sh` keeps that state in the backup and `scripts/restore.sh` brings it back, so
+after a restore the page shows the last apply as it was at the backup, never one made after it.
 An empty or otherwise unchanged `apply` is refused; retry and admin synchronization use the bound actions below.
 
 The admin account follows the settings at every `install.sh` (and so every upgrade), and the
@@ -270,8 +272,10 @@ changes to `0.21.0-6`: it is built on the host if absent (mostly from the build 
 For an upgrade from `0.21.0-4`, install WOOWTECH Cockpit `2026.12.12.1` or later on the host first
 (`scripts/manage.py install` from its checkout) and reload its settings page: an older Cockpit
 cannot retry or synchronize saved administrator credentials with this package. Older packages
-still accept ambiguous empty requests. A rollback on a real host has not been verified; the
-disposable CI acceptance upgrades from `0.21.0-2`.
+still accept ambiguous empty requests. The upgrade from `0.21.0-5` to `0.21.0-6` this way, the
+[full rollback](docs/mcp-upgrade-rollback.md#full-rollback) back to `0.21.0-5` and the upgrade
+forward again were run once on a disposable amd64 VM in private Pi state, not on a production
+host, on arm64 or in shared Pi state. The disposable CI acceptance upgrades from `0.21.0-2`.
 
 `upgrade.sh` snapshots installed units and takes `backup.sh --stop --include-secrets` before
 installing. A failed upgrade restores the old units and **leaves application writers stopped**.
@@ -343,7 +347,9 @@ Before any service stop or data replacement, `restore.sh` validates every requir
 dump/archive checksums and formats, and requires the installed units and env to match the
 checkpoint exactly, including image pins and Pi mode. Follow the [full rollback procedure](docs/mcp-upgrade-rollback.md#full-rollback)
 to restore matching old units/config first. It then restores the database and volumes,
-restarts the old services and health timer, and runs smoke. Legacy raw `secrets.env` can be
+restarts the old services and health timer, and runs smoke. Restore refuses to start while a
+settings apply is queued or running; afterwards the settings page shows the apply state saved in
+the backup (none for a backup made by `0.21.0-6` or earlier). Legacy raw `secrets.env` can be
 read losslessly, but backups without checkpoint unit metadata are refused. Unit drop-ins
 require a separately verified procedure; automatic checkpoint capture refuses them.
 `pi-agent-data` (shared mode) belongs to the pi-web package and is never backed up or restored here.
