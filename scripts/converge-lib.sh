@@ -1,14 +1,14 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034 # these settings are read by the script that sources this file
 # scripts/converge-lib.sh: the operator's safety net around scripts/install.sh for a host whose
-# Quadlet units were installed and then edited BY HAND (woowtechopenclaw). Sourced after
+# Quadlet units were installed and then edited BY HAND (the reference machine). Sourced after
 # scripts/lib/quadlet-lib.sh, never executed.
 #
 # This is not a migration. The stack is already Quadlet, the container names, the volumes and
 # the network are already the ones the repo declares, and install.sh already adopts a foreign
 # unit file with our name after taking a backup copy and restarts only what changed. Converging
 # therefore IS `scripts/install.sh` - the same path Woow_podman_pi_agent_package took on
-# toypark1234, where repointing a hand-edited pi-web.container at %h/%t cost 1.5 s of downtime.
+# the second host, where repointing a hand-edited pi-web.container at %h/%t cost 1.5 s of downtime.
 #
 # What install.sh on its own cannot give an operator is the evidence around that one command:
 # a pre-flight that refuses instead of guessing, a checksummed backup taken before anything is
@@ -235,7 +235,7 @@ cv_plain_units_to_adopt() {
 # that is not ours is fatal - the same refusal as before.
 #
 # Same shape as Woow_podman_pi_agent_package's pi_adopt_legacy_units, which is the converge
-# that ran on toypark1234.
+# that ran on the second host.
 cv_adopt_plain_units() {
   local app=$1 out=$2 doc=$3
   shift 3

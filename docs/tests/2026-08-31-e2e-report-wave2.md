@@ -147,7 +147,7 @@
 
 ---
 
-## Resilience results（sub-agent SSH .197）
+## Resilience results（sub-agent SSH 到目標主機）
 
 | # | 情境 | 恢復時間 | RestartCount | 判定 |
 |---|---|---|---|---|
@@ -166,7 +166,7 @@
 **W2-INFRA-B — Rootless systemd session 不在**
 - SIGTERM path 顯示 `dial unix /run/user/1000/systemd/private: connect: connection refused` — user systemd bus 沒 loginctl enable-linger 或 session 掛了
 - Podman 仍能清乾淨 + healthcheck 自動恢復，但表示 **`systemctl --user restart container-omnigent-server` fallback path 不存在**，且 healthcheck timer removal 每次 stop 都會 log error
-- **建議 follow-up**：`loginctl enable-linger woowtechopenclaw`（install.sh 有做但 session 可能斷）
+- **建議 follow-up**：`loginctl enable-linger "$USER"`（install.sh 有做但 session 可能斷）
 
 **W2-INFRA-C — `/health` fix 全端到端驗證**
 - 3 個 server restart tests 都在 10 秒內 `/health=200` + runner-loop 也馬上（`server up after 0s`）— 我方本輪 patch 的 `/healthz→/health` 決定性地救得回。**這是 resilience 的骨幹。**

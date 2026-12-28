@@ -4,7 +4,7 @@ Status: shipped, main HEAD 2026-08-30.
 
 ## Motivation
 
-.197 already hosts pi-web (`Woow_podman_pi_agent_package`), Open Design
+The target host already runs pi-web (`Woow_podman_pi_agent_package`), Open Design
 (`Woow_podman_opendesign`), and code-server
 (`Woow_podman_code_server_package`) — three peers that share pi state
 via the `pi-agent-data` podman volume. Omnigent is the fourth
@@ -19,7 +19,7 @@ out to pi through the HOME-rescoping `pi-code` wrapper.
 
 ## Decisions (grilled with Claude 2026-08-30)
 
-1. **Runner deployment shape**: always-on sidecar on `.197`, not
+1. **Runner deployment shape**: always-on sidecar on the target host, not
    per-user. Users open the web UI and pi is available immediately, with
    provider tokens / skills already loaded from the shared volume. The
    trade-off is that one runner serves one active session at a time —
@@ -84,9 +84,9 @@ tests/
 
 ## Access URLs
 
-- Loopback (from .197 itself): `http://127.0.0.1:8000/`
+- Loopback (from the host itself): `http://127.0.0.1:8000/`
 - Tailnet (real HTTPS cert):
-  `https://woow-openclaw-services-1.tailb7a69b.ts.net:9444/`
+  `https://<node>.<tailnet>.ts.net:9444/`
   after: `podman exec woow-tailscale-gateway tailscale serve --bg --https=9444 http://127.0.0.1:8000`
 - LAN direct: not exposed. `PublishPort` is loopback-only.
 

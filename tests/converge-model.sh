@@ -12,7 +12,7 @@
 # The property that matters most here is the LAST one: a converge is only finished when running
 # it again is a no-op. install.sh writes a file only when its bytes differ and restarts a unit
 # only when its file changed, so "0 files changed, nothing restarted" on the second run is what
-# says the host and the repo now agree. That is exactly how the toypark1234 pi-web repointing
+# says the host and the repo now agree. That is exactly how the pi-web repointing on the second host
 # was verified, and it is the difference between a converge and a re-deploy.
 #
 # Every test runs in its own subshell on purpose (isolated HOME, shim state, env), so the
@@ -37,12 +37,12 @@ OUT=''
 expect_ok() { OUT=$( ("$@") 2>&1) || die_t "expected success of: $*"$'\n'"$OUT"; }
 expect_fail() { if OUT=$( ("$@") 2>&1); then die_t "expected failure of: $*"$'\n'"$OUT"; fi; }
 
-# drifted_unit <path>: a hand-edited unit in the shape woowtechopenclaw really has - literal
+# drifted_unit <path>: a hand-edited unit in the shape the reference machine really has - literal
 # /home/<user> and /run/user/<uid> paths, a floating image tag, AutoUpdate=local, a password
 # spelled into the unit, no SuccessExitStatus=143, and a bare volume name instead of a .volume.
 drifted_unit() {
   cat >"$1" <<'UNIT'
-# a hand-written unit, the openclaw shape
+# a hand-written unit, the reference-machine shape
 [Unit]
 Description=drifted
 [Container]
@@ -51,7 +51,7 @@ Image=localhost/woow-demo:latest
 Pull=never
 AutoUpdate=local
 PublishPort=0.0.0.0:8443:8080
-Volume=/home/woowtechopenclaw/Desktop:/workspace:rw
+Volume=/home/alice/Desktop:/workspace:rw
 Volume=/run/user/1000/podman:/run/podman
 Volume=demo-data:/data
 Environment=POSTGRES_PASSWORD=<a-password-stood-here>
@@ -87,7 +87,7 @@ UNIT
 }
 
 # ---- what counts as drift -------------------------------------------------------------------
-t_the_openclaw_shape_is_reported_as_drift() {
+t_the_reference_machine_shape_is_reported_as_drift() {
   drifted_unit "$CV_QDIR/demo.container"
   marks=$(cv_drift_of "$CV_QDIR/demo.container" | LC_ALL=C sort | tr '\n' ' ')
   for m in literal-home literal-runtime floating-tag autoupdate plaintext-secret no-success-exit plain-volume-ref; do
@@ -104,7 +104,7 @@ t_a_comment_mentioning_a_home_path_is_not_drift() {
   # cv_drift_of must read the settings, not the prose: every one of these units documents the
   # host it came from in a comment, and a report that cried drift over a comment would be
   # ignored within a week.
-  printf '# installed on /home/woowtechopenclaw by hand, see /run/user/1000\n[Container]\nImage=x:1.0\nSuccessExitStatus=143\n' >"$CV_QDIR/demo.container"
+  printf '# installed on /home/alice by hand, see /run/user/1000\n[Container]\nImage=x:1.0\nSuccessExitStatus=143\n' >"$CV_QDIR/demo.container"
   # SuccessExitStatus lives in [Service] in a real unit; here it only has to be present
   eq "$(cv_drift_of "$CV_QDIR/demo.container" | grep -c 'literal-')" 0 "comments are not drift"
 }
@@ -234,7 +234,7 @@ t_the_probe_measures_a_real_restart() {
 # rootlessport, the catatonit pause process - and every one of them inherited that descriptor and
 # held the flock for as long as the container lived. The next install, upgrade, uninstall or
 # --rollback then died with "another install/upgrade/uninstall is running". Reproduced live on
-# toypark1234, where /proc named conmon and slirp4netns as the two holders, and worked around here
+# the second host, where /proc named conmon and slirp4netns as the two holders, and worked around here
 # with an app_unlocked wrapper that closed the descriptor for one command.
 #
 # 1.5.0 deletes the descriptor instead. The lock is the DIRECTORY <state>/<app>/lock.d holding an
