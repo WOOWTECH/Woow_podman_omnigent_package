@@ -266,16 +266,18 @@ The package includes the WOOW generic server `tag@digest` from source `459340b` 
 unchanged producer receipt in `config/server-image.json`. The receipt records the source commit,
 wheel/UI hashes, supported architectures and build run. `tests/dryrun.sh` checks that contract;
 `tests/smoke-container.sh` also checks the running image and its embedded source receipt.
-Package revision `0.21.0-5` keeps the upstream core and host at `0.21.0`, Pi at `0.85.1`, and
+Package revision `0.21.0-6` keeps the upstream core and host at `0.21.0`, Pi at `0.85.1`, and
 the existing runner base. The server's WOOW build tag need not equal the upstream version.
 
-For an upgrade from `0.21.0-4`, the server image pin and database schema do not change.
-The runner tag changes to `0.21.0-5`: it is built on the host if absent, and services may restart.
-Install WOOWTECH Cockpit `2026.12.12.1` or later on the host first (`scripts/manage.py install` from
-its checkout) and reload its settings page: an older Cockpit cannot retry or synchronize saved
-administrator credentials with this package. Older packages still accept ambiguous empty requests.
-An upgrade from `0.21.0-4` and a rollback on a real host have not been verified; the disposable CI
-acceptance upgrades from `0.21.0-2`.
+For an upgrade from `0.21.0-5`, the server image pin, the database schema and the runner image
+content (`Containerfile.runner`, `rootfs/`) do not change; only the host scripts do. The runner tag
+changes to `0.21.0-6`: it is built on the host if absent (mostly from the build cache of the
+`0.21.0-5` image), and services may restart.
+For an upgrade from `0.21.0-4`, install WOOWTECH Cockpit `2026.12.12.1` or later on the host first
+(`scripts/manage.py install` from its checkout) and reload its settings page: an older Cockpit
+cannot retry or synchronize saved administrator credentials with this package. Older packages
+still accept ambiguous empty requests. A rollback on a real host has not been verified; the
+disposable CI acceptance upgrades from `0.21.0-2`.
 
 `upgrade.sh` snapshots installed units and takes `backup.sh --stop --include-secrets` before
 installing. A failed upgrade restores the old units and **leaves application writers stopped**.
@@ -546,9 +548,9 @@ MIT
 
 The settings lock serializes requests; the last-run identity and, for admin sync, account state are checked again
 while holding it. An old package does not implement `action` and must be treated as unsupported, never retried via
-`{}`. The new package refuses unbound `apply {}` and other requests with no effective changes with
-`bound-action-required`, including when an old UI or helper sends one; the old UI displays the accompanying
-upgrade guidance. Normal apply requests with actual changes continue to work. Old Cockpit
+`{}`. The new package refuses unbound `apply {}` with `bound-action-required`, including when an old UI or helper
+sends one; the old UI displays the accompanying upgrade guidance. A request that names settings whose values are
+already stored is answered with `no-change`. Normal apply requests with actual changes continue to work. Old Cockpit
 versions therefore cannot retry a failed run or synchronize saved admin credentials with this package: upgrade
 Cockpit to `2026.12.12.1` or later (the bound-action UI and helper), reload the settings page, then explicitly
 select the observed action.

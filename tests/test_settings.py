@@ -369,12 +369,17 @@ class SettingsContract(unittest.TestCase):
         cases = {"Usage_Page\uff0c-Automations, usage_page,": "usage_page,-automations",
                  "a" * 64 + ",-session_orchestration": "a" * 64 + ",-session_orchestration",
                  ",".join(f"f{i}" for i in range(32)) + ",f0": ",".join(f"f{i}" for i in range(32)),
-                 "": ""}
+                 "usage_page\uff0ccanvas": "usage_page,canvas",
+                 # Repeats across both separators count once toward the 32 names.
+                 "\uff0c".join(f"f{i}" for i in range(32)) + ",F0\uff0c f31 ": ",".join(f"f{i}" for i in range(32)),
+                 "\uff0c, \uff0c": "", "": ""}
         for value, stored in cases.items():
             with self.subTest(value=value):
                 self.assertEqual(settings_module.check_features(value), stored)
         for value, code in (("a" * 65, "features-invalid"), ("-a" + "b" * 63 + "c", "features-invalid"),
                             (",".join(f"f{i}" for i in range(33)), "features-too-many"),
+                            ("\uff0c".join(f"f{i}" for i in range(33)), "features-too-many"),
+                            ("a\uff0c" * 513, "features-invalid"), ("usage_page\u3001canvas", "features-invalid"),
                             ("\u212aelvin", "features-invalid"), ("usage_page,", None)):
             with self.subTest(value=value):
                 if code is None:
@@ -384,7 +389,9 @@ class SettingsContract(unittest.TestCase):
                     settings_module.check_features(value)
                 self.assertEqual((refused.exception.code, refused.exception.field), (code, "features"))
         code, out = self.settings("apply", {"features": "USAGE_PAGE, Harness_Install"})
-        self.assertEqual((code, out["code"]), (1, "bound-action-required"))  # the same as stored: no change
+        self.assertEqual((code, out["code"]), (1, "no-change"))  # the same as stored
+        code, out = self.settings("apply", {"features": "\t\uff0cUsage_Page\uff0c\uff0charness_install\t\uff0c usage_page,"})
+        self.assertEqual((code, out["code"]), (1, "no-change"))  # full-width commas, repeats, blanks
         code, out = self.settings("apply", {"features": "Usage_Page\uff0c-Automations"})
         self.assertEqual(code, 0, out)
         request = json.loads((self.state_dir / "settings-request.json").read_text())
@@ -401,6 +408,31 @@ class SettingsContract(unittest.TestCase):
     def test_apply_without_changes_is_refused(self):
         code, out = self.settings("apply", {"admin_username": "ADMIN", "features": "usage_page, harness_install",
                                             "admin_password": ""})
+        self.assertEqual((code, out["code"]), (1, "no-change"))
+        self.assertFalse(any(c.startswith("systemd-run") for c in self.calls()))
+        self.assertFalse((self.state_dir / "settings-request.json").exists())
+        self.assertFalse((self.state_dir / "settings-apply.json").exists())
+
+    def test_values_already_stored_are_no_change_never_a_replay_or_admin_sync(self):
+        """Settings named with the values they have (another spelling, from the CLI or an older Cockpit) say
+        no-change whatever the last run or the admin account is; only {} asks for the bound actions."""
+        self.settings("apply", {"admin_password": "New-Password-123", "features": "usage_page"})
+        status = self.state_dir / "settings-apply.json"
+        first = json.loads(status.read_text())
+        same = ({"features": "Usage_Page\uff0c HARNESS_INSTALL,usage_page"}, {"admin_username": " Admin "}, {"admin_password": ""},
+                {"base_url": "  ", "mcp_public_base_url": ""})
+        for previous in ({"state": "failed"}, {"state": "interrupted"}, {"state": "succeeded"}):
+            for admin in ("pending", "missing", "current"):
+                for request in same:
+                    with self.subTest(previous=previous, admin=admin, request=request):
+                        status.write_text(json.dumps({**first, **previous}))
+                        self.status_json(json.dumps({"ok": True, "username": "admin", "password": admin}))
+                        before_status, before = status.read_text(), list(self.calls())
+                        code, out = self.settings("apply", request)
+                        self.assertEqual((code, out["code"]), (1, "no-change"))
+                        self.assertEqual(status.read_text(), before_status)
+                        self.assertEqual(self.calls(), before)
+        code, out = self.settings("apply", {})
         self.assertEqual((code, out["code"]), (1, "bound-action-required"))
 
     def test_apply_stores_the_password_through_stdin_and_starts_the_background_unit(self):
