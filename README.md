@@ -262,13 +262,13 @@ The package includes the WOOW generic server `tag@digest` from source `459340b` 
 unchanged producer receipt in `config/server-image.json`. The receipt records the source commit,
 wheel/UI hashes, supported architectures and build run. `tests/dryrun.sh` checks that contract;
 `tests/smoke-container.sh` also checks the running image and its embedded source receipt.
-Package revision `0.21.0-6` keeps the upstream core and host at `0.21.0`, Pi at `0.85.1`, and
+Package revision `0.21.0-7` keeps the upstream core and host at `0.21.0`, Pi at `0.85.1`, and
 the existing runner base. The server's WOOW build tag need not equal the upstream version.
 
-For an upgrade from `0.21.0-5`, the server image pin, the database schema and the runner image
-content (`Containerfile.runner`, `rootfs/`) do not change; only the host scripts do. The runner tag
-changes to `0.21.0-6`: it is built on the host if absent (mostly from the build cache of the
-`0.21.0-5` image), and services may restart.
+For an upgrade from `0.21.0-6` or `0.21.0-5`, the server image pin, the database schema and the
+runner image content (`Containerfile.runner`, `rootfs/`) do not change; only the host scripts do.
+The runner tag changes to `0.21.0-7`: it is built on the host if absent (mostly from the build
+cache of the earlier image), and services may restart.
 For an upgrade from `0.21.0-4`, install WOOWTECH Cockpit `2026.12.12.1` or later on the host first
 (`scripts/manage.py install` from its checkout) and reload its settings page: an older Cockpit
 cannot retry or synchronize saved administrator credentials with this package. Older packages

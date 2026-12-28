@@ -241,8 +241,9 @@ an existing installation.
 ### Exact A → B upgrade and two restore exercises
 
 For `0.21.0-5`, all four cells passed this sequence at `4a10597`, whose code the release ships
-unchanged; the `0.21.0-6` release pull request runs it again with B at its head. That covers
-disposable hosted runners upgrading from `0.21.0-2`, not an upgrade from `0.21.0-4` or `0.21.0-5`.
+unchanged; the `0.21.0-6` and `0.21.0-7` release pull requests run it again with B at their
+head. That covers disposable hosted runners upgrading from `0.21.0-2`, not an upgrade from
+`0.21.0-4`, `0.21.0-5` or `0.21.0-6`.
 Separately, the README upgrade from `0.21.0-5` to `0.21.0-6`, the full rollback above back to
 `0.21.0-5` and the upgrade forward again were run once on a disposable amd64 VM in private Pi
 state; none of it has been run on a production host, on arm64 or in shared Pi state.
@@ -250,7 +251,7 @@ state; none of it has been run on a production host, on arm64 or in shared Pi st
 1. Check out B at the PR's actual head SHA, assert `git rev-parse HEAD` matches the injected
    reviewed SHA, and separately check out A at
    `431759826c6e6ea25579b05051de102699e54229` (package **0.21.0-2**). Assert A is unchanged and
-   B is **0.21.0-6**. A's installer builds its own runner from that checkout with `--rebuild`
+   B is **0.21.0-7**. A's installer builds its own runner from that checkout with `--rebuild`
    (normal build layer caching is allowed) and pulls A's existing immutable server pin.
    Both retain **Pi 0.85.1 / host 0.21.0**.
 2. Install A using its supported accounts-base setting. Do not pass the B-only
