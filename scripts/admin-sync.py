@@ -36,19 +36,31 @@ working.
 
 Other accounts are left alone, including the earlier admin when the username changes.
 
+Before it opens the account store, the process waits until it resolves the database host
+and that host accepts a TCP connection, for at most "wait_db" seconds (scripts/admin-sync.sh
+asks for 120 on sync, 0 on status; 0 or absent: no wait). On a first install a new process in
+omnigent-server could not resolve omnigent-postgres for 20 to 50 s right after the runner
+container joined the omnigent network (3 of 4 clean installs on GitHub runners, 2026-12-27),
+while the server kept the connections it had opened at its start and /health answered, so
+sync failed with OperationalError. Each failed try is reported on stderr; when the time is up
+it fails with code database-unreachable, before anything is read or written.
+
 Modes: `sync [--typed]` applies, `status` only reports and writes nothing. Input on stdin:
-one JSON object {"username", "password", "database_url"}; the password and the database
-URL never reach argv or a log. Output on stdout: one JSON object (ok, username, password
-state current|omnigent|pending|missing, action, lines, error). Exit 0 on success, 1 when
-the settings cannot be applied (nothing was written then), 2 on a usage error. `check`
-verifies that the bundled Omnigent provides the functions used here.
+one JSON object {"username", "password", "database_url", "wait_db" (optional)}; the password
+and the database URL never reach argv or a log. Output on stdout: one JSON object (ok,
+username, password state current|omnigent|pending|missing, action, lines, error). Exit 0 on
+success, 1 when the settings cannot be applied (nothing was written then), 2 on a usage error.
+`check` verifies that the bundled Omnigent provides the functions used here.
 """
 from __future__ import annotations
 
 import inspect
 import json
 import os
+import socket
 import sys
+import time
+import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
@@ -59,6 +71,10 @@ MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 1024
 
 STATE_FILE = "/data/admin-sync.json"
+# Waiting for the database (see the module docstring): a TCP connect may take this long, and
+# "wait_db" may ask for at most MAX_WAIT seconds.
+CONNECT_TIMEOUT = 5
+MAX_WAIT = 900
 # What a record of the add-on looks like after its option was cleared; never written here,
 # but accepted, so a record moved from the add-on is understood.
 CLEARED = {"username": None, "password_hash": None}
@@ -190,6 +206,76 @@ def sync(store, username: str, password: str, *, state: dict | None, typed: bool
     return Result("set", lines, record=record)
 
 
+def database_address(database_url: str) -> tuple[str, int] | None:
+    """The host and TCP port of the database URL; None when it names no host (a socket path)."""
+    try:
+        parts = urllib.parse.urlsplit(database_url)
+        host, port = parts.hostname, parts.port or 5432
+    except ValueError:
+        return None
+    return (host, port) if host else None
+
+
+def _reason(error: OSError | None) -> str:
+    if isinstance(error, TimeoutError):  # socket.timeout too
+        return "timed out"
+    if error is not None and error.strerror:
+        return error.strerror
+    return type(error).__name__ if error is not None else "no address"
+
+
+def _connect(family: int, kind: int, proto: int, address) -> None:
+    with socket.socket(family, kind, proto) as connection:
+        connection.settimeout(CONNECT_TIMEOUT)
+        connection.connect(address)
+
+
+def reach(host: str, port: int, *, resolve=socket.getaddrinfo, connect=_connect) -> str | None:
+    """None when this process resolves *host* and one of its addresses accepts a TCP connection
+    on *port*; otherwise what failed. The text holds the host name and the system's reason only."""
+    try:
+        addresses = resolve(host, port, type=socket.SOCK_STREAM)
+    except OSError as error:  # socket.gaierror is an OSError
+        return f"the name {host} does not resolve ({_reason(error)})"
+    last = None
+    for family, kind, proto, _, address in addresses:
+        try:
+            connect(family, kind, proto, address)
+            return None
+        except OSError as error:
+            last = error
+    if last is None:
+        return f"the name {host} does not resolve (no address)"
+    return f"{host} port {port} does not accept a connection ({_reason(last)})"
+
+
+def wait_for_database(host: str, port: int, bound: float, *, attempt=None, clock=None, sleep=None,
+                      say: Callable[[str], None] = lambda line: None) -> dict:
+    """Try *attempt* (default reach()) until it succeeds or the next try would start after *bound*
+    seconds; the tries are 1, 2, 4, 8 and then 10 s apart. Returns {"problem": None or the last
+    failure, "first": the first failure, "waited": seconds, "tries": count}."""
+    attempt, clock, sleep = attempt or reach, clock or time.monotonic, sleep or time.sleep
+    start = clock()
+    delay, tries, first = 1.0, 0, None
+    while True:
+        tries += 1
+        problem = attempt(host, port)
+        waited = clock() - start
+        if problem is None:
+            return {"problem": None, "first": first, "waited": waited, "tries": tries}
+        first = first or problem
+        if waited + delay > bound:
+            return {"problem": problem, "first": first, "waited": waited, "tries": tries}
+        say(f"waiting for the database: {problem} ({waited:.0f} s of at most {bound:.0f} s)")
+        sleep(delay)
+        delay = min(delay * 2, 10.0)
+
+
+def progress(line: str) -> None:
+    """A line for the person watching the install: stderr, so stdout stays one JSON object."""
+    print("admin-sync: " + line, file=sys.stderr, flush=True)
+
+
 def read_state(path: Path, notes: list[str]) -> dict | None:
     """The record of the value last applied, or None when there is none (or it is unusable)."""
     try:
@@ -263,6 +349,9 @@ def main(argv: list[str]) -> int:
         configured, password, database = (request[k] for k in ("username", "password", "database_url"))
         if not all(isinstance(v, str) for v in (configured, password, database)):
             raise TypeError
+        wait = request.get("wait_db", 0)
+        if isinstance(wait, bool) or not isinstance(wait, int) or not 0 <= wait <= MAX_WAIT:
+            raise TypeError
     except (ValueError, KeyError, TypeError):
         return emit({"ok": False, "code": "input", "error": "the input is not the expected JSON object"}, 2)
     if not password or not database:
@@ -293,6 +382,17 @@ def main(argv: list[str]) -> int:
 
     state_file = Path(os.environ.get("OMNIGENT_ADMIN_SYNC_STATE", STATE_FILE))
     state = read_state(state_file, notes)
+    address = database_address(database)
+    if wait and address is not None:
+        found = wait_for_database(*address, wait, say=progress)
+        if found["problem"] is not None:
+            return emit({"ok": False, "username": username, "code": "database-unreachable",
+                         "error": f"omnigent-server could not reach its database in {found['waited']:.0f} s "
+                                  f"({found['tries']} tries, at most {wait} s): {found['problem']}. Nothing was "
+                                  "changed.", "lines": notes}, 1)
+        if found["tries"] > 1:
+            notes.append(f"the database answered after {found['waited']:.0f} s ({found['tries']} tries); "
+                         f"before that: {found['first']}")
     try:
         store = SqlAlchemyAccountStore(database)
         if mode == "status":

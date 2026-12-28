@@ -5,6 +5,16 @@ of the runner image.
 
 ## Unreleased
 
+- **First installs no longer fail at the admin settings when the database name does not resolve
+  yet.** `scripts/admin-sync.sh sync` (run by `install.sh`) first waits until a new process in
+  omnigent-server resolves the database host and reaches its port, at most
+  `OMNIGENT_ADMIN_SYNC_DB_WAIT` seconds (default 120), and logs each failed try; after that it
+  stops with code `database-unreachable` before reading or writing anything. On clean GitHub
+  runners 3 of 4 first installs had failed with `could not apply the admin settings
+  (OperationalError)`: lookups of omnigent-postgres from new processes in omnigent-server failed for
+  20 to 50 s after the runner container joined the network, while `/health` already answered.
+  `status` never waits.
+
 ## 0.21.0-7 — 2026-12-28
 
 - **A restore brings back the settings apply state of its backup.** After `scripts/restore.sh`

@@ -149,6 +149,10 @@ scripts/settings.py show-password                         # 只在保存的密�
 - 為了知道上次套用的值，`scripts/admin-sync.sh` 在 server volume 的 `/data/admin-sync.json` 保存紀錄
   （Omnigent 的密碼雜湊，不是密碼；包含在備份中）。從 0.21.0-3 更新後的第一次 `install.sh` 沒有紀錄：
   若密碼不同就保留帳號現有密碼，並把保存的密碼記為已套用。
+- `scripts/admin-sync.sh sync` 在讀取或更動帳號之前，會先等到 omnigent-server 裡新開的程式查得到資料庫
+  主機、也連得上它的連接埠，最多等 `OMNIGENT_ADMIN_SYNC_DB_WAIT` 秒（預設 120；0 表示不等）。第一次安裝時，
+  runner 容器剛加入網路後的一段時間內，可能查不到 omnigent-postgres，即使 `/health` 已經有回應。每次失敗
+  都會記錄；超過上限就以 `database-unreachable` 停止，不做任何更動。
 
 Web UI 的 **設定 → 分享**（僅管理員）可以在執行中覆寫 server 的分享預設值：分享模式、公開存取、
 公開連結最多能做什麼，以及哪些新 session 一開始就公開。每項覆寫是 `/data` 裡的一個小檔案，也就是
