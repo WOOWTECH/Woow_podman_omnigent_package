@@ -326,12 +326,12 @@ scripts/uninstall.sh --purge-images    # 另外移除 localhost/woow-omnigent-ru
 
 ## 收斂手動編輯過的安裝
 
-woowtechopenclaw 上的 omnigent 已經是 Quadlet——只是那些單元是手寫的，而且後來又被就地改過。
+參考機器上的 omnigent 已經是 Quadlet——只是那些單元是手寫的，而且後來又被就地改過。
 容器名稱、磁碟區（`omnigent-postgres-data`、`omnigent-server-data`）與網路（`omnigent`）都已經
 是本 repo 宣告的那一組，所以**沒有東西需要遷移**：沒有舊容器要改名或 capture，也沒有資料需要用
 別的名字沿用。因此本 repo 不提供 `migrate-legacy.sh`。那台主機需要的是**收斂**，而收斂就是
 `scripts/install.sh`：`ql_install_files` 會在寫入我們的檔案前，先把同名的外來檔案備份一份；
-`ql_apply_units` 只重啟檔案真的變了的單元。這正是 `Woow_podman_pi_agent_package` 在 toypark1234
+`ql_apply_units` 只重啟檔案真的變了的單元。這正是 `Woow_podman_pi_agent_package` 在第二台主機
 上走過的路——把手改過的 `pi-web.container` 重新指向 `%h`/`%t`，代價是 1.5 秒。
 
 ```bash
@@ -352,7 +352,7 @@ scripts/converge.sh --rollback   # 放回先前的單元檔，用舊映像重新
 **逐檔的偏移報告，在任何重啟之前。** 它會列出手寫單元有、而本 repo 沒有的東西。沒有命中任何標記的
 檔案會標成 *no named drift*，而不是「相同」：`install.sh` 比對的是位元組，仍可能因為報告叫不出名字的
 差異（少了 `Label=`、鍵的順序不同）而重寫它。真正權威的清單是 `--check` 的 `[dry-run] would write`
-輸出。在 openclaw 上，報告會列出：
+輸出。在參考機器上，報告會列出：
 浮動 tag（`postgres:16-alpine`、`omnigent-server:latest`、`woow-omnigent-runner:latest`）、
 `AutoUpdate=local`、`Environment=POSTGRES_PASSWORD=…` 與內含密碼的 `DATABASE_URL`、缺少
 `SuccessExitStatus=143`，以及把 `pi-agent-data` 寫成裸名稱而非 `.volume` 單元。

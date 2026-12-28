@@ -373,7 +373,7 @@ you to type the app name (`--yes` skips the question). It never touches `pi-agen
 
 ## Converging a hand-edited install
 
-woowtechopenclaw already runs omnigent as Quadlet - but from units that were written by hand
+The reference machine already runs omnigent as Quadlet - but from units that were written by hand
 and then edited in place. The container names, the volumes (`omnigent-postgres-data`,
 `omnigent-server-data`) and the network (`omnigent`) are already the ones this repo declares,
 so there is **nothing to migrate**: no legacy container to rename or capture, no data to adopt
@@ -381,7 +381,7 @@ by any other name. This repo therefore ships no `migrate-legacy.sh`. What that h
 **converge**, and the converge is `scripts/install.sh`: `ql_install_files` keeps a copy of every
 foreign file with our name before writing ours, and `ql_apply_units` restarts only the units
 whose file actually changed. It is the same path `Woow_podman_pi_agent_package` took on
-toypark1234, where repointing a hand-edited `pi-web.container` at `%h`/`%t` cost 1.5 s.
+the second host, where repointing a hand-edited `pi-web.container` at `%h`/`%t` cost 1.5 s.
 
 ```bash
 scripts/converge.sh --check      # pre-flight + drift report + install.sh --dry-run
@@ -403,7 +403,7 @@ the pi-state mode are read off the running containers, never defaulted from this
 carry that this repo does not. A file with none of those markers is reported as *no named
 drift*, never as identical: `install.sh` compares bytes and will still rewrite it for a
 difference the report has no name for (a missing `Label=`, a reordered key). The authoritative
-list is the `[dry-run] would write` output of `--check`. On openclaw the report names: floating tags (`postgres:16-alpine`,
+list is the `[dry-run] would write` output of `--check`. On the reference machine the report names: floating tags (`postgres:16-alpine`,
 `omnigent-server:latest`, `woow-omnigent-runner:latest`), `AutoUpdate=local`,
 `Environment=POSTGRES_PASSWORD=…` and a `DATABASE_URL` with the password in it, no
 `SuccessExitStatus=143`, and `Volume=pi-agent-data` as a bare name instead of a `.volume` unit.
