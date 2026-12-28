@@ -5,7 +5,7 @@ After=omnigent-server.service
 
 [Service]
 Type=oneshot
-# Covers both containers that define a HealthCmd. On woowtechopenclaw podman's own transient
+# Covers both containers that define a HealthCmd. On the reference machine podman's own transient
 # health timers never recorded a result for omnigent-postgres (health=starting, empty log,
 # 12 days), so this timer is the backstop. Bare `podman`: systemd resolves it on its fixed
 # search path, so nothing is hardcoded.

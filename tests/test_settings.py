@@ -657,6 +657,160 @@ class SettingsContract(unittest.TestCase):
             self.assertEqual(self.settings("action", {"operation": "retry", "id": "old"})[1]["code"], "busy")
         self.assertFalse(any(c.startswith("systemd-run") for c in self.calls()))
 
+    def restore(self, *args, **env):
+        result = subprocess.run([sys.executable, "-I", str(self.repo / "scripts/settings.py"), "restore", *args],
+                                capture_output=True, text=True, env={**self.env, **env}, timeout=60)
+        return result.returncode, json.loads(result.stdout.strip().splitlines()[-1])
+
+    def test_restore_replaces_the_last_apply_with_a_neutral_state(self):
+        status = self.state_dir / "settings-apply.json"
+        self.settings("apply", {"features": "usage_page"})
+        last = json.loads(status.read_text())
+        for state in ("succeeded", "failed", "interrupted", "queued"):
+            with self.subTest(state=state):
+                status.write_text(json.dumps({**last, "state": state}))
+                (self.state_dir / "settings-request.json").write_text("{}")
+                self.assertEqual(self.restore("check"), (0, {"ok": True}))
+                code, began = self.restore("begin", "20261228-101500")
+                self.assertEqual(code, 0, began)
+                out = self.settings("get")[1]["apply"]
+                self.assertEqual(out, {"state": "idle", "restore": {"id": began["id"], "backup": "20261228-101500",
+                                                                    "started_at": out["restore"]["started_at"]}})
+                self.assertFalse((self.state_dir / "settings-request.json").exists())
+                self.assertEqual(self.restore("end", began["id"]), (0, {"ok": True, "state": "idle", "saved": "none"}))
+                out = self.settings("get")[1]["apply"]
+                self.assertEqual((out["state"], out["restore"]["backup"]), ("idle", "20261228-101500"))
+                self.assertIn("finished_at", out["restore"])
+                self.assertEqual(status.stat().st_mode & 0o777, 0o600)
+        # The run from after the backup can no longer be retried; the admin account can still be synchronized.
+        self.assertEqual(self.settings("action", {"operation": "retry", "id": last["id"]})[1]["code"], "stale-run")
+        self.status_json('{"ok": true, "username": "admin", "password": "pending"}')
+        code, result = self.settings("action", {"operation": "sync-admin", "id": None, "state": "idle",
+                                                "admin": "pending", "username": "admin"})
+        self.assertEqual((code, result["started"]), (0, True), result)
+
+    def test_restore_names_the_backup_safely(self):
+        code, began = self.restore("begin", "my backup/../x")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.settings("get")[1]["apply"]["restore"]["backup"], "my_backup_.._x")
+
+    def test_restore_refuses_while_an_apply_is_queued_or_running(self):
+        self.settings("apply", {"features": "usage_page"})
+        status = self.state_dir / "settings-apply.json"
+        before = status.read_text()
+        (self.fake / "unit-active").touch()
+        for command in (["check"], ["begin", "20261228-101500"]):
+            with self.subTest(command=command):
+                self.assertEqual(self.restore(*command)[1]["code"], "busy")
+                self.assertEqual(self.restore(*command, FAKE_ACTIVE_RC="1")[1]["code"], "systemd-unavailable")
+        (self.fake / "unit-active").unlink()
+        import fcntl
+        with (self.state_dir / "settings.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.restore("begin", "20261228-101500")[1]["code"], "busy")
+        self.assertEqual(status.read_text(), before)
+        self.assertTrue((self.state_dir / "settings-request.json").exists())
+
+    def test_restore_end_keeps_an_apply_started_during_the_restore(self):
+        status = self.state_dir / "settings-apply.json"
+        code, began = self.restore("begin", "20261228-101500")
+        self.settings("apply", {"features": "usage_page"})
+        during = status.read_text()
+        self.assertEqual(self.restore("end", began["id"]), (0, {"ok": True, "kept": True}))
+        self.assertEqual(status.read_text(), during)
+        code, began = self.restore("begin", "20261228-101500")
+        self.assertEqual(self.restore("end", "f" * 32), (0, {"ok": True, "kept": True}))
+        self.assertNotIn("finished_at", json.loads(status.read_text())["restore"])
+
+    def failed_run(self, features):
+        """An apply of the features that failed (install.sh stopped), as cmd_run leaves it."""
+        code, started = self.settings("apply", {"features": features})
+        self.assertEqual(code, 0, started)
+        status = self.state_dir / "settings-apply.json"
+        failed = {**json.loads(status.read_text()), "state": "failed", "finished_at": "2026-12-28T01:00:30+0000",
+                  "exit_code": 1, "code": "install-failed", "error": "scripts/install.sh stopped; see the log",
+                  "log_tail": ["install.sh exited 1"]}
+        status.write_text(json.dumps(failed))
+        return failed
+
+    def test_restore_brings_back_the_apply_state_saved_in_the_backup(self):
+        status, saved_file = self.state_dir / "settings-apply.json", self.home / "backup/settings-apply.json"
+        saved_file.parent.mkdir(mode=0o700)
+        before = self.failed_run("canvas")  # failed before the backup: the restored installation is in that state
+        self.assertEqual(self.restore("save", str(saved_file)), (0, {"ok": True, "saved": True}))
+        self.assertEqual(json.loads(saved_file.read_text()), before)
+        self.assertEqual(saved_file.stat().st_mode & 0o777, 0o600)
+        status.write_text(json.dumps({**before, "id": "20261228-020000-1-" + "b" * 32, "state": "succeeded",
+                                      "set": {"OMNIGENT_FEATURES": "usage_page"}}))  # an apply after the backup
+        code, began = self.restore("begin", "20261228-101500")
+        self.assertEqual(self.settings("get")[1]["apply"]["state"], "idle")  # while the data is replaced
+        self.assertEqual(self.restore("end", began["id"], str(saved_file)),
+                         (0, {"ok": True, "state": "failed", "saved": "restored"}))
+        out = self.settings("get")[1]["apply"]
+        restore = out.pop("restore")
+        self.assertEqual(out, before)
+        self.assertEqual((restore["id"], restore["backup"]), (began["id"], "20261228-101500"))
+        self.assertIn("finished_at", restore)
+        # The run from after the backup cannot be retried; the failed run of the backup can, with its own plan.
+        self.assertEqual(self.settings("action", {"operation": "retry", "id": "20261228-020000-1-" + "b" * 32})[1]["code"],
+                         "stale-run")
+        code, result = self.settings("action", {"operation": "retry", "id": before["id"]})
+        self.assertEqual((code, result["started"]), (0, True), result)
+        self.assertEqual(json.loads((self.state_dir / "settings-request.json").read_text())["set"],
+                         {"OMNIGENT_FEATURES": "canvas"})
+
+    def test_a_saved_apply_that_was_queued_or_running_comes_back_interrupted(self):
+        saved_file = self.home / "settings-apply.json"
+        self.settings("apply", {"features": "canvas"})
+        queued = json.loads((self.state_dir / "settings-apply.json").read_text())
+        for state in ("queued", "running"):
+            with self.subTest(state=state):
+                saved_file.write_text(json.dumps({**queued, "state": state}))
+                code, began = self.restore("begin", "b")
+                self.assertEqual(self.restore("end", began["id"], str(saved_file))[1]["state"], "interrupted")
+                out = self.settings("get")[1]["apply"]
+                self.assertEqual((out["state"], out["id"]), ("interrupted", queued["id"]))
+
+    def test_a_saved_state_this_script_could_not_have_written_is_not_restored(self):
+        saved_file = self.home / "settings-apply.json"
+        good = {"id": "20261228-010000-1-" + "a" * 32, "state": "failed", "set": {"OMNIGENT_FEATURES": "canvas"},
+                "changes": ["features"]}
+        bad = {"not json": "{", "list": "[]", "state": {**good, "state": "done"}, "no state": {"id": good["id"]},
+               "id": {**good, "id": "../x"}, "set key": {**good, "set": {"OMNIGENT_BIND": "0.0.0.0"}},
+               "set value": {**good, "set": {"OMNIGENT_FEATURES": "a b"}}, "set type": {**good, "set": ["x"]},
+               "changes": {**good, "changes": ["bind"]}, "large": {**good, "pad": "x" * (256 * 1024)}}
+        for label, content in (*bad.items(), ("symlink", None), ("directory", None), ("missing", None)):
+            with self.subTest(label=label):
+                if saved_file.is_symlink() or saved_file.is_file(): saved_file.unlink()
+                elif saved_file.is_dir(): saved_file.rmdir()
+                if label == "symlink":
+                    (self.home / "target.json").write_text(json.dumps(good)); saved_file.symlink_to(self.home / "target.json")
+                elif label == "directory": saved_file.mkdir()
+                elif label != "missing":
+                    saved_file.write_text(content if isinstance(content, str) else json.dumps(content))
+                code, began = self.restore("begin", "b")
+                self.assertEqual(self.restore("end", began["id"], str(saved_file)),
+                                 (0, {"ok": True, "state": "idle", "saved": "invalid"}))
+                out = self.settings("get")[1]["apply"]
+                self.assertEqual(set(out), {"state", "restore"})
+                self.assertIn("finished_at", out["restore"])
+
+    def test_save_without_a_state_writes_nothing(self):
+        saved_file = self.home / "settings-apply.json"
+        self.assertEqual(self.restore("save", str(saved_file)), (0, {"ok": True, "saved": False}))
+        self.assertFalse(saved_file.exists())
+        self.assertFalse(self.state_dir.exists())
+
+    def test_restore_usage(self):
+        usage = "usage: settings.py restore save FILE|check|begin BACKUP_NAME|end RESTORE_ID [FILE]"
+        for args in (["nope"], ["begin"], ["end", "not-an-id"], ["check", "extra"], ["save"],
+                     ["end", "f" * 32, "file", "extra"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.restore(*args), (1, {"ok": False, "code": "input", "error": usage}))
+        result = subprocess.run([sys.executable, "-I", str(self.repo / "scripts/settings.py"), "restore"],
+                                env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 2)
+
     def test_show_password_only_while_it_is_the_accounts_password(self):
         code, out = self.settings("show-password", FAKE_SECRET="current-secret")
         self.assertEqual((code, out["admin_password"]), (0, "current-secret"))

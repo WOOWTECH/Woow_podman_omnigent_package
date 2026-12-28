@@ -18,7 +18,7 @@ spec.loader.exec_module(verify)
 class ReceiptTests(unittest.TestCase):
     def test_candidate_version_matches_runner_unit_and_acceptance_contract(self):
         version = (REPO / "VERSION").read_text().strip()
-        self.assertEqual(version, "0.21.0-6")
+        self.assertEqual(version, "0.21.0-7")
         self.assertIn("Image=localhost/woow-omnigent-runner:" + version + "\n",
                       (REPO / "quadlet/omnigent-runner.container").read_text())
         self.assertIn('$(<"$REPO/VERSION") == ' + version,
@@ -224,7 +224,9 @@ def set_state(unit, active):
 if name == "systemctl":
  cmd=args[1]
  if cmd == "show":
-  unit=args[-1]; props=[args[i+1] for i,x in enumerate(args) if x in ("-p", "--property")]
+  props=[args[i+1] for i,x in enumerate(args) if x in ("-p", "--property")]
+  props+=[x.split("=",1)[1] for x in args if x.startswith("--property=")]
+  unit=[x for i,x in enumerate(args) if i>1 and not x.startswith("-") and args[i-1] not in ("-p", "--property")][-1]
   for prop in props:
    value="loaded" if prop=="LoadState" else state(unit).get(prop, "")
    print(value if "--value" in args else prop+"="+value)
@@ -304,7 +306,8 @@ class LifecycleTests(unittest.TestCase):
         self.secrets = {name: "synthetic-password" for name in
                         ("omnigent-postgres-password", "omnigent-admin-password", "omnigent-runner-password")}
         self.write_secrets()
-        self.env = dict(os.environ, HOME=str(self.userdir), PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
+        self.env = dict({k: v for k, v in os.environ.items() if k != "XDG_STATE_HOME"},
+                        HOME=str(self.userdir), PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
                         PACKAGE_TEST_STATE=str(self.root), XDG_RUNTIME_DIR=str(self.root),
                         QL_STATE_ROOT=str(self.root / "state"), QL_QUADLET_DIR=str(self.qdir),
                         QL_SYSTEMD_USER_DIR=str(self.sdir))
@@ -577,6 +580,86 @@ class LifecycleTests(unittest.TestCase):
         calls = self.calls()
         self.assertLess(calls.index("systemctl --user start omnigent-server-health.timer"), calls.index("smoke"))
         for name, content in pins.items(): self.assertEqual((self.qdir / name).read_bytes(), content)
+
+    def settings_status(self):
+        return self.userdir / ".local/state/omnigent/settings-apply.json"
+
+    def write_settings_status(self, status):
+        path = self.settings_status(); path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(status))
+
+    def read_settings_status(self):
+        return json.loads(self.settings_status().read_text())
+
+    def test_backup_keeps_the_settings_apply_state_and_none_without_one(self):
+        backup = self.backup()
+        self.assertFalse((backup / "settings-apply.json").exists())
+        state = {"id": "20261228-010000-1-" + "a" * 32, "state": "failed", "set": {"OMNIGENT_FEATURES": "canvas"},
+                 "changes": ["features"], "finished_at": "2026-12-28T01:00:30+0000", "code": "install-failed"}
+        self.write_settings_status(state)
+        shutil.rmtree(self.root / "backups"); backup = self.backup()
+        self.assertEqual(json.loads((backup / "settings-apply.json").read_text()), state)
+        self.assertEqual((backup / "settings-apply.json").stat().st_mode & 0o777, 0o600)
+
+    def test_restore_shows_the_apply_state_of_the_backup_not_a_later_apply(self):
+        before = {"id": "20261228-010000-1-" + "a" * 32, "state": "failed", "set": {"OMNIGENT_FEATURES": "canvas"},
+                  "changes": ["features"], "finished_at": "2026-12-28T01:00:30+0000", "code": "install-failed"}
+        self.write_settings_status(before); backup = self.backup()
+        later = {**before, "id": "20261228-020000-1-" + "b" * 32, "set": {"OMNIGENT_FEATURES": "usage_page"}}
+        for state in ("succeeded", "failed", "interrupted"):
+            with self.subTest(state=state):
+                self.write_settings_status({**later, "state": state})
+                result = self.restore(backup)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                status = self.read_settings_status()
+                restore = status.pop("restore")
+                self.assertEqual(status, before)  # still failed, so its retry stays offered; never succeeded
+                self.assertEqual(restore["backup"], backup.name)
+                self.assertIn("finished_at", restore)
+
+    def test_restore_of_a_backup_without_a_saved_state_shows_the_restore_only(self):
+        backup = self.backup()  # as backup.sh up to 0.21.0-6 made them: no settings-apply.json
+        self.assertFalse((backup / "settings-apply.json").exists())
+        later = {"id": "20261228-020000-1-" + "b" * 32, "state": "succeeded", "set": {"OMNIGENT_FEATURES": "usage_page"},
+                 "changes": ["features"], "finished_at": "2026-12-28T02:00:30+0000"}
+        self.write_settings_status(later)
+        result = self.restore(backup)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = self.read_settings_status()
+        self.assertEqual(set(status), {"state", "restore"})
+        self.assertEqual((status["state"], status["restore"]["backup"]), ("idle", backup.name))
+        self.assertIn("finished_at", status["restore"])
+        (backup / "settings-apply.json").write_text("not json")
+        self.write_settings_status(later)
+        result = self.restore(backup)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not readable", result.stderr)
+        self.assertEqual(self.read_settings_status()["state"], "idle")
+
+    def test_restore_refuses_while_a_settings_apply_is_queued_or_running(self):
+        backup = self.backup()
+        running = {"id": "20261228-020000-1-" + "b" * 32, "state": "running", "set": {}, "changes": []}
+        self.write_settings_status(running)
+        for state in ("active", "activating", "deactivating"):
+            with self.subTest(state=state):
+                self.set_state("omnigent-settings-apply.service", state)
+                self.clear_calls(); result = self.restore(backup)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("being applied", result.stderr)
+                self.assert_no_mutations()
+                self.assertEqual(self.read_settings_status(), running)
+
+    def test_failed_restore_never_presents_the_restore_or_an_apply_as_finished(self):
+        self.write_settings_status({"id": "20261228-010000-1-" + "a" * 32, "state": "succeeded", "set": {}, "changes": []})
+        backup = self.backup()
+        self.write_settings_status({"id": "20261228-020000-1-" + "b" * 32, "state": "succeeded", "set": {}, "changes": []})
+        (self.repo / "tests/smoke.sh").write_text("#!/bin/bash\nexit 1\n")
+        result = self.restore(backup)
+        self.assertNotEqual(result.returncode, 0)
+        status = self.read_settings_status()
+        self.assertEqual(set(status), {"state", "restore"})
+        self.assertEqual(status["state"], "idle")
+        self.assertNotIn("finished_at", status["restore"])
 
     def test_failed_upgrade_restores_units_and_keeps_writers_stopped(self):
         state = self.root / "state/omnigent"; state.mkdir(parents=True)

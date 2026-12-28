@@ -12,7 +12,7 @@ local_ok() { npass=$((npass + 1)); printf 'ok    %s\n' "$1"; }
 local_fail() { nfail=$((nfail + 1)); FAILED+=("$1"); printf 'FAIL  %s\n      | %s\n' "$1" "$2"; }
 local_check() { if [[ -z $2 ]]; then local_ok "$1"; else local_fail "$1" "$2"; fi; }
 
-# pi-agent-data is mounted by pi-web, a live service on toypark1234 AND on woowtechopenclaw.
+# pi-agent-data is mounted by pi-web, a live service on the second host AND on the reference machine.
 # omnigent references its .volume unit in shared mode; it must never install, restart, stop or
 # remove that unit, and never remove the volume.
 msg=''
@@ -49,7 +49,7 @@ grep -q 'cv_write_checksums' "$REPO/scripts/converge.sh" || msg="$msg; the backu
 grep -q 'DOWNTIME_MS' "$REPO/scripts/converge.sh" || msg="$msg; the downtime is not recorded"
 local_check t_local_the_database_is_dumped_and_its_password_adopted "$msg"
 
-# Found on toypark1234 against quadlet-lib 1.4.0: converge.sh takes ql_lock and then runs
+# Found on the second host against quadlet-lib 1.4.0: converge.sh takes ql_lock and then runs
 # install.sh, whose own ql_lock aborted the run, so install.sh was taught to skip the lock on a
 # private WOOW_QL_LOCK_HELD flag. 1.5.0 resolves the nesting in the library instead - ql_lock
 # exports QL_LOCK_HELD and a nested ql_lock keeps the caller's lock, pinned behaviourally by
@@ -67,7 +67,7 @@ grep -q 'WOOW_QL_LOCK_HELD' "$REPO/scripts/converge.sh" \
   && msg="$msg; converge.sh still exports the obsolete lock flag"
 local_check t_local_install_sh_locks_and_the_library_resolves_the_nesting "${msg#; }"
 
-# --check must be able to reach install.sh --dry-run. Found on toypark1234: install.sh refuses
+# --check must be able to reach install.sh --dry-run. Found on the second host: install.sh refuses
 # to render while the Postgres volume exists and the secret that opens it does not, so --check
 # died before validating anything until the secret adoption became a function both modes call.
 msg=''
@@ -78,7 +78,7 @@ awk '/mode == check/{c=1} c && /adopt_secrets/{a=1} c && a && /install.sh" --dry
 local_check t_local_check_can_reach_the_dry_run "${msg#; }"
 
 # --check must validate the render on a host whose plain helper units were installed by hand.
-# Found on toypark1234: they are ours but in no manifest, so install.sh's shadow guard refused
+# Found on the second host: they are ours but in no manifest, so install.sh's shadow guard refused
 # to run and --check validated nothing. Moving them aside is a real change --check must not
 # make, so the dry-run gets a scratch QL_SYSTEMD_USER_DIR and the units are NAMED instead.
 msg=''
@@ -90,7 +90,7 @@ local_check t_local_check_survives_hand_installed_helper_units "${msg#; }"
 
 # A re-run that changed nothing still takes a fresh backup, whose units/ holds the ALREADY
 # CONVERGED files. If --rollback followed the newest backup, the second (no-op) run would
-# silently destroy the only way back to the pre-converge units. Found on toypark1234.
+# silently destroy the only way back to the pre-converge units. Found on the second host.
 msg=''
 # -A1: the assertion is about the ROLLBACK BLOCK, not about the word appearing anywhere.
 grep -A1 -F 'bk=$(cv_state_get ROLLBACK_BACKUP)' "$REPO/scripts/converge.sh" \

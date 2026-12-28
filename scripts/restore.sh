@@ -13,6 +13,10 @@
 # replaces omnigent-server-data (and omnigent-pi-data when the backup has it), starts
 # everything again and runs tests/smoke.sh after starting the health timer. Requires the
 # matching checkpoint units/env already installed, including old image pins and Pi mode.
+# Refuses while a settings apply is queued or running. Once confirmed, the settings page's last
+# apply becomes a neutral "restoring <backup>" state; when the restore has completed it shows the
+# apply state saved in the backup (settings-apply.json), or stays neutral for an older backup
+# (scripts/settings.py restore). An apply made after the backup is never shown as current.
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -27,7 +31,7 @@ while (($#)); do
   case $1 in
     --with-secrets) with_secrets=1 ;;
     --yes) yes=1 ;;
-    -h | --help) sed -n '2,14p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,19p' "$0"; exit 0 ;;
     -*) ql_die "unknown option $1 (see --help)" ;;
     *) [[ -z $dir ]] || ql_die "one backup directory only"; dir=$1 ;;
   esac
@@ -74,12 +78,21 @@ if ((with_secrets)); then
 fi
 podman exec -i omnigent-postgres pg_restore --list <"$dump" >/dev/null \
   || ql_die "invalid PostgreSQL dump or unavailable database container; no data changed"
+settings_restore() { python3 "$REPO/scripts/settings.py" restore "$@"; }
+answer=$(settings_restore check) || ql_die "cannot restore now: $answer; no data changed"
 
 if ((!yes)); then
   [[ -t 0 ]] || ql_die "restore drops the current omnigent database; add --yes to confirm non-interactively"
   read -r -p "Drop the omnigent database and restore ${dump##*/}? Type '$APP' to continue: " answer
   [[ $answer == "$APP" ]] || ql_die "aborted; nothing was changed"
 fi
+
+# From here on the data is replaced: the settings page must not present an apply made after the
+# backup as the current state, nor offer to retry it.
+answer=$(settings_restore begin "$(basename -- "$(cd -- "$dir" && pwd -P)")") \
+  || ql_die "cannot restore now: $answer; no data changed"
+restore_id=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])' <<<"$answer") \
+  || ql_die "unexpected answer from scripts/settings.py restore begin; no data changed"
 
 ql_info "stopping the runner and the server (the database stays up for the restore)"
 # Reload the verified old unit files before starting any checkpoint services.
@@ -120,4 +133,12 @@ systemctl --user restart omnigent-server.service omnigent-runner.service
 QL_HEALTH_ACTIVE=1 ql_wait_container_healthy omnigent-server 180 || ql_die "omnigent-server did not become healthy after the restore"
 systemctl --user start omnigent-server-health.timer || ql_die "could not start health timer"
 "$REPO/tests/smoke.sh" || ql_die "tests/smoke.sh failed after the restore"
+end_args=("$restore_id")
+if [[ -e $dir/settings-apply.json || -L $dir/settings-apply.json ]]; then end_args+=("$dir/settings-apply.json"); fi
+if answer=$(settings_restore end "${end_args[@]}"); then
+  [[ $answer != *'"saved": "invalid"'* ]] \
+    || ql_warn "the settings apply state saved in the backup is not readable; the settings page shows the restore only"
+else
+  ql_warn "could not mark the restore finished in the settings state (the data restore is complete)"
+fi
 ql_info "restore complete"

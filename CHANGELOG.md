@@ -15,6 +15,32 @@ of the runner image.
   20 to 50 s after the runner container joined the network, while `/health` already answered.
   `status` never waits.
 
+## 0.21.0-7 — 2026-12-28
+
+- **A restore brings back the settings apply state of its backup.** After `scripts/restore.sh`
+  (also as step 5 of the full rollback), `scripts/settings.py get` and the Cockpit settings page
+  reported an apply made after the backup as the last apply. `backup.sh` now keeps the apply state
+  (`settings-apply.json`, never a password) in the backup directory. `restore.sh` refuses to start
+  while an apply is queued or running, shows no last apply while it replaces the data, and when
+  it has completed shows the saved state: an apply that had failed before the backup can still be
+  retried, a saved apply that was queued or running shows as interrupted, and an apply made after
+  the backup can no longer be retried. A failed restore shows no last apply. A backup made by
+  0.21.0-6 or earlier has no saved state; after restoring one the page shows no last apply. The
+  restore has to run from a checkout with this change (the candidate checkout in a rollback).
+  The README upgrade from 0.21.0-6 to this change and the full rollback back to 0.21.0-6 were run
+  once on a disposable amd64 VM in private Pi state, not on a production host or arm64.
+- Upgrading from 0.21.0-6 or 0.21.0-5 with `git pull` and `scripts/upgrade.sh` keeps the pinned
+  server image, the database schema (no migration), data volumes and secrets. `Containerfile.runner`
+  and `rootfs/` are unchanged, so the new runner tag `0.21.0-7` has the same content as `0.21.0-6`;
+  it is built on the host during the upgrade if absent (mostly from the build cache), and services
+  may restart.
+- Verification wording: the README upgrade from 0.21.0-5 to 0.21.0-6 (`git pull`,
+  `scripts/upgrade.sh`), the full rollback back to 0.21.0-5 by docs/mcp-upgrade-rollback.md
+  (`restore.sh --with-secrets` of the pre-upgrade backup) and the upgrade forward again were run
+  once on a disposable amd64 VM in private Pi state. This replaces the 0.21.0-5 note that a
+  rollback on a real host had not been verified; none of it has been run on a production host,
+  on arm64 or in shared Pi state.
+
 ## 0.21.0-6 — 2026-12-28
 
 - **Features follow the PaaS feature list rule.** The settings page accepts the feature names the
