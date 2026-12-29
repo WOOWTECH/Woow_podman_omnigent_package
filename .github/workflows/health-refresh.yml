@@ -1,10 +1,22 @@
 name: health-refresh
 # Runs systemd/omnigent-server-health.service on a real rootless podman under systemd --user
 # (tests/health-refresh.sh): stand-in containers from a public image pinned by digest, no secrets,
-# nothing uploaded. Triggers: pushes to this fix branch, or by hand.
+# nothing uploaded. Triggers: every pull request and every push to main that touches the unit, its
+# timer, the test or this workflow, or by hand.
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/health-refresh.yml'
+      - 'systemd/omnigent-server-health.service'
+      - 'systemd/omnigent-server-health.timer'
+      - 'tests/health-refresh.sh'
   push:
-    branches: [fix/health-refresh-start-period-20261229]
+    branches: [main]
+    paths:
+      - '.github/workflows/health-refresh.yml'
+      - 'systemd/omnigent-server-health.service'
+      - 'systemd/omnigent-server-health.timer'
+      - 'tests/health-refresh.sh'
   workflow_dispatch:
 permissions:
   contents: read
