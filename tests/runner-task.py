@@ -4,10 +4,10 @@
 Disposable CI hosts only (tests/release-upgrade-ci.sh, .github/workflows/omnigent-023.yml).
 Inside omnigent-runner, with the login the runner itself stored (omnigent.cli_auth), this:
 
-  1. lists the account's hosts (GET /v1/hosts) and needs exactly one online host that is not a
-     sandbox: the runner's own host daemon;
-  2. asks the server to create a new directory on that host (POST /v1/hosts/{id}/directories):
-     the server forwards the request through the host tunnel and the runner creates it;
+  1. lists the account's hosts (GET /v1/hosts): the online hosts that are not sandboxes;
+  2. asks the server to create a new directory on them (POST /v1/hosts/{id}/directories) until
+     one does it: the server forwards the request through the host tunnel and the runner
+     creates it (a just-stopped earlier runner container answers 409);
   3. lists the parent directory through the server (GET /v1/hosts/{id}/filesystem/...) and needs
      the new entry, and checks in the runner's own filesystem that the directory exists.
 
@@ -42,24 +42,27 @@ def call(method, path, body=None):
     except urllib.error.HTTPError as error:
         return error.code, None
 
-host = None
-for _ in range(60):  # the host daemon may still be connecting right after a restart
+# The host daemon may still be connecting right after a restart, and a host record of a runner
+# container that stopped a moment ago can still count as online: the server answers 409 for it.
+# The runner's own host is the online host on which the directory gets created.
+name = "runner-task-" + secrets.token_hex(6)
+host = created = None
+for _ in range(60):
     status, reply = call("GET", "/v1/hosts")
     status == 200 or stop("hosts-http-%d" % status)
-    online = [h for h in reply.get("hosts", [])
+    online = [h["host_id"] for h in reply.get("hosts", [])
               if h.get("status") == "online" and not h.get("sandbox_provider")]
-    if len(online) == 1:
-        host = online[0]["host_id"]
+    for candidate in online:
+        status, made = call("POST", "/v1/hosts/%s/directories" % urllib.parse.quote(candidate), {"path": "~/" + name})
+        if status == 200:
+            host, created = candidate, (made or {}).get("path") or ""
+            break
+        status in (404, 409, 502, 504) or stop("create-dir-http-%d" % status)
+    if host:
         break
-    len(online) <= 1 or stop("more-than-one-online-host")
     time.sleep(5)
-host or stop("no-online-host")
+host or stop("no-online-host-did-the-task")
 print("PASS the runner's host is online")
-
-name = "runner-task-" + secrets.token_hex(6)
-status, reply = call("POST", "/v1/hosts/%s/directories" % urllib.parse.quote(host), {"path": "~/" + name})
-status == 200 or stop("create-dir-http-%d" % status)
-created = (reply or {}).get("path") or ""
 created.endswith("/" + name) or stop("create-dir-path")
 os.path.isdir(created) or stop("dir-not-on-runner")
 print("PASS the server had the runner create a directory on its host")

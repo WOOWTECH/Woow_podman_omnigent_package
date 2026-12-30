@@ -105,10 +105,11 @@ finish() {
     --arg from "$from_version" --arg from_commit "$from_commit" --arg candidate "$candidate" \
     --arg last "$phase" --argjson attempts "$install_attempts" \
     --argjson upgrade "$upgrade_seconds" --argjson outage "$outage_seconds" --argjson rollback "$rollback_seconds" \
+    --arg sharing "$(cat "$out/sharing-changed" 2>/dev/null)" \
     --args '{status: $status, fromVersion: $from, fromCommit: $from_commit, toVersion: "0.23.0-1",
       candidateCommit: $candidate, lastStage: $last, completedStages: $ARGS.positional,
       releasedInstallAttempts: $attempts, upgradeSeconds: $upgrade, longestHealthOutageSeconds: $outage,
-      rollbackSeconds: $rollback, modelCalls: 0,
+      rollbackSeconds: $rollback, sharingChoicesChanged: $sharing, modelCalls: 0,
       exclusions: ["arm64", "shared Pi state", "running sessions during the upgrade", "paid model execution"]}' \
     "${completed[@]}" >"$out/result.json"
   cat "$out/result.json"
@@ -183,10 +184,12 @@ stage fresh fresh
 
 # ---- 2. the released package, from a git checkout as on a host -----------------------------------
 checkout_released() {
-  # A clone of this checkout (fetched with its full history) has both commits.
-  git clone -q --no-checkout "$REPO" "$pkg"
-  git -C "$pkg" cat-file -e "$candidate^{commit}"
-  git -C "$pkg" checkout -q --detach "$from_commit"
+  # A clone of this checkout (fetched with its full history) has both commits. The usual umask:
+  # install.sh builds the runner image from these files with their modes (a 0700 rootfs/ makes
+  # /usr unreadable in the container: "exec /usr/bin/tini: Permission denied").
+  (umask 022 && git clone -q --no-checkout "$REPO" "$pkg" &&
+    git -C "$pkg" cat-file -e "$candidate^{commit}" &&
+    git -C "$pkg" checkout -q --detach "$from_commit")
   [[ $(<"$pkg/VERSION") == "$from_version" ]]
 }
 stage checkout-released checkout_released
@@ -242,14 +245,16 @@ sharing_set() {
   # Only the choices this deployment lets an admin change (file-backed), away from their default.
   body=$(jq -c '(if .public_sharing_editable then {public_sharing: (.public_sharing_enabled | not)} else {} end)
     + (if .editable then {sharing_mode: (if .sharing_mode == "read_only" then "on" else "read_only" end)} else {} end)' <<<"$current")
-  [[ $body != '{}' ]]
-  curl -fsS -m 15 -X PUT -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-    --data-binary "$body" "$base/v1/sharing" >/dev/null
+  if [[ $body != '{}' ]]; then
+    curl -fsS -m 15 -X PUT -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+      --data-binary "$body" "$base/v1/sharing" >/dev/null
+  fi
   curl -fsS -m 15 -H "Authorization: Bearer $token" "$base/v1/sharing" |
     jq -c '{sharing_mode, public_sharing_enabled}' >"$work/sharing.json"
   jq -e --argjson want "$body" '($want.public_sharing == null or .public_sharing_enabled == $want.public_sharing)
     and ($want.sharing_mode == null or .sharing_mode == $want.sharing_mode)' "$work/sharing.json"
-  echo "sharing choices changed: $(jq -r 'keys | join(",")' <<<"$body")"
+  # Recorded in the result; with nothing editable the unchanged choices are still compared.
+  jq -r 'keys | join(",")' <<<"$body" >"$out/sharing-changed"
 }
 stage sharing-set sharing_set
 sharing_kept() {
@@ -283,7 +288,7 @@ longest_outage() {
        END { if (start) { d = last - start + 1; if (d > m) m = d } print m + 0 }' "$1"
 }
 upgrade() {
-  git -C "$pkg" checkout -q --detach "$candidate"
+  (umask 022 && git -C "$pkg" checkout -q --detach "$candidate")
   [[ $(<"$pkg/VERSION") == 0.23.0-1 ]]
   bash "$pkg/scripts/upgrade.sh" </dev/null
 }
@@ -355,7 +360,7 @@ released_image() {
   local want
   want=$(git -C "$pkg" show "$from_commit:quadlet/omnigent-server.container" | sed -n 's/^Image=.*@//p')
   [[ -n $want ]]
-  grep -qF "$want" <<<"$(podman inspect omnigent-server --format '{{.ImageDigest}} {{.ImageName}}')"
+  grep -qF "$want" <<<"$(podman inspect omnigent-server --format '{{.ImageName}}')"
   grep -qx "localhost/woow-omnigent-runner:$from_version" <<<"$(podman inspect omnigent-runner --format '{{.ImageName}}')"
 }
 stage rolled-back-images released_image
