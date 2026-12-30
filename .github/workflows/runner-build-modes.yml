@@ -1,0 +1,100 @@
+# .github/workflows/runner-build-modes.yml: the runner image does not depend on the umask of the
+# checkout it is built from.
+#
+# scripts/install.sh builds the runner with the checkout itself as the build context. Before
+# COPY --chmod in Containerfile.runner, a checkout made under umask 077 (0700 rootfs/) gave an image
+# with a 0700 /usr, and the runner (UserNS=keep-id, not the owner) could not exec /usr/bin/tini.
+#
+# One job on a disposable GitHub-hosted runner, four builds with tests/runner-build-modes.sh, each
+# from a fresh public clone of this repository:
+#   1. main before the fix (753ec5b), umask 077: must reproduce the defect (exit 3)
+#   2. this commit, umask 077: must work
+#   3. main before the fix, umask 022: must work (the normal checkout)
+#   4. this commit, umask 022: must work, and its file list (path, type, mode, owner, link) must
+#      equal build 3's: a normal checkout gives the same image as before. Build 2's list must too.
+# The umask 077 builds run first so a cached COPY layer from a normal checkout cannot hide the
+# defect. Nothing is pushed; no repository secret is used; only the file lists are uploaded.
+name: runner-build-modes
+
+on:
+  push:
+    branches: [fix/runner-build-file-modes-20261230]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-build-modes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-modes:
+    runs-on: ubuntu-24.04 # apt podman = 4.9.3: the version scripts/install.sh targets
+    timeout-minutes: 75
+    env:
+      BEFORE_FIX: 753ec5be570a3271ebb2ef1f87da20e66943c2de
+      REPO_URL: https://github.com/${{ github.repository }}.git
+    steps:
+      - name: Clone the two commits under umask 077 and 022
+        run: |
+          set -euo pipefail
+          WORK=$RUNNER_TEMP/modes
+          echo "WORK=$WORK" >>"$GITHUB_ENV"
+          podman --version || { sudo apt-get update && sudo apt-get install -y podman; podman --version; }
+          mkdir -p "$WORK/lists"
+          clone() { # clone DIR SHA UMASK
+            (umask "$3"
+             git init -q "$1"
+             git -C "$1" fetch -q --depth 1 "$REPO_URL" "$2"
+             git -C "$1" checkout -q --detach FETCH_HEAD)
+            printf '%s umask %s: rootfs/ %s, rootfs/usr/local/bin/pi-code %s\n' "${2::7}" "$3" \
+              "$(stat -c %a "$1/rootfs")" "$(stat -c %a "$1/rootfs/usr/local/bin/pi-code")"
+          }
+          clone "$WORK/before-077" "$BEFORE_FIX" 077
+          clone "$WORK/fix-077" "$GITHUB_SHA" 077
+          clone "$WORK/before-022" "$BEFORE_FIX" 022
+          clone "$WORK/fix-022" "$GITHUB_SHA" 022
+
+      - name: "1. Before the fix, umask 077 checkout: the defect reproduces"
+        run: |
+          set -uo pipefail
+          rc=0
+          bash "$WORK/fix-022/tests/runner-build-modes.sh" "$WORK/before-077" localhost/modes:before-077 "$WORK/lists/before-077.txt" || rc=$?
+          echo "exit $rc"
+          [[ $rc -eq 3 ]] || { echo "::error::expected the umask 077 build before the fix to fail as the runner (exit 3), got $rc"; exit 1; }
+          echo "reproduced: $(grep -E '^/usr ' "$WORK/lists/before-077.txt")"
+
+      - name: "2. This commit, umask 077 checkout: the runner works"
+        run: bash "$WORK/fix-022/tests/runner-build-modes.sh" "$WORK/fix-077" localhost/modes:fix-077 "$WORK/lists/fix-077.txt"
+
+      - name: "3. Before the fix, umask 022 checkout: the runner works"
+        run: bash "$WORK/fix-022/tests/runner-build-modes.sh" "$WORK/before-022" localhost/modes:before-022 "$WORK/lists/before-022.txt"
+
+      - name: "4. This commit, umask 022 checkout: the runner works"
+        run: bash "$WORK/fix-022/tests/runner-build-modes.sh" "$WORK/fix-022" localhost/modes:fix-022 "$WORK/lists/fix-022.txt"
+
+      - name: The image content is the same as before the fix for a normal checkout
+        run: |
+          set -euo pipefail
+          cd "$WORK/lists"
+          for l in fix-022 fix-077; do
+            if diff -u before-022.txt "$l.txt"; then
+              echo "OK   $l: same $(wc -l <"$l.txt") entries, modes and owners as before-022"
+            else
+              echo "::error::$l differs from the image built before the fix"
+              exit 1
+            fi
+          done
+          echo "before-077 vs before-022 (the defect, for the record):"
+          diff before-022.txt before-077.txt || true
+          sha256sum ./*.txt | tee SHA256SUMS
+
+      - name: Upload the file lists
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-build-modes
+          path: ${{ runner.temp }}/modes/lists/
+          retention-days: 7
+          if-no-files-found: ignore

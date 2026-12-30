@@ -106,7 +106,12 @@ RUN pip3 install --no-cache-dir \
 #   /usr/local/bin/omnigent-runner-loop  — long-lived runner entrypoint
 #   /usr/local/bin/omnigent-runner-login — logs in and keeps the login fresh (refresh grant)
 #   /usr/local/bin/omnigent-runner-configure-pi — restores Pi readiness from its private login
-COPY rootfs/ /
+# --chmod: the build context is the checkout itself, so without it the image takes the checkout's
+# file modes. A checkout made under umask 077 has a 0700 rootfs/ and COPY then made /usr 0700:
+# the runner (UserNS=keep-id, not the owner) could not exec /usr/bin/tini. Every directory and
+# file here is 0755 in a normal checkout, so a normal build is unchanged
+# (tests/runner-build-modes.sh, .github/workflows/runner-build-modes.yml).
+COPY --chmod=0755 rootfs/ /
 RUN chmod +x /usr/local/bin/pi-code /usr/local/bin/omnigent-runner-loop /usr/local/bin/omnigent-runner-login /usr/local/bin/omnigent-runner-configure-pi \
  # Alias /usr/bin/pi to the wrapper. omnigent's native pi integration
  # hardcodes `/usr/bin/pi` in its tmux spawn command line and ignores

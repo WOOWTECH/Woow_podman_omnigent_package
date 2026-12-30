@@ -34,6 +34,13 @@ database migrations and the WOOW merge revision `zb4c5d6e7f80`. They are one-way
   the README upgrade from 0.21.0-5 and from 0.21.0-7 with real data and the full rollback back
   (`tests/release-upgrade-ci.sh`), and a trivial task the runner does through the server without
   any model (`tests/runner-task.py`).
+- Fix: the runner image no longer depends on the umask of the checkout it is built from.
+  `scripts/install.sh` builds with the checkout as the build context; a checkout made under
+  umask 077 gave a 0700 `/usr` in the image and the runner could not start (`exec /usr/bin/tini:
+  Permission denied`). `COPY --chmod=0755 rootfs/ /`; a normal checkout gives the same file list
+  and modes as before (`tests/runner-build-modes.sh`, `.github/workflows/runner-build-modes.yml`).
+  The errexit lint of `tests/release-upgrade-ci.sh` also catches `x && stage ...` and continued
+  lines, and runs in `scripts-ci.yml`.
 
 ## Unreleased (0.21.0 line, carried into 0.23.0-1)
 
