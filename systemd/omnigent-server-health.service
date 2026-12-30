@@ -10,5 +10,10 @@ Type=oneshot
 # 12 days), so this timer is the backstop. Bare `podman`: systemd resolves it on its fixed
 # search path, so nothing is hardcoded.
 ExecCondition=podman container exists omnigent-server
-ExecStart=podman healthcheck run omnigent-server
+# A check that fails while omnigent-server is still in its start period (HealthStartPeriod: a
+# restart by scripts/backup.sh --stop, upgrade.sh or restore.sh) leaves its health "starting" and
+# is not a failure of this refresh: without the test the unit failed for up to 30 s after every
+# such restart (the user manager "degraded"). After the start period a failing check still fails
+# the unit. tests/health-refresh.sh runs this unit on a real rootless podman.
+ExecStart=/bin/sh -c 'podman healthcheck run omnigent-server || test "$$(podman inspect --format "{{.State.Health.Status}}" omnigent-server 2>/dev/null)" = starting'
 ExecStart=-podman healthcheck run omnigent-postgres

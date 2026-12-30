@@ -5,6 +5,15 @@ of the runner image.
 
 ## Unreleased
 
+- **The health refresh no longer fails right after a restart of omnigent-server.**
+  `omnigent-server-health.service` (run every 30 s by its timer) failed when it ran while
+  omnigent-server was still in its 30 s start period, as after `scripts/backup.sh --stop`, which
+  `scripts/upgrade.sh` runs first: the user manager showed a failed unit ("degraded") for up to
+  30 s after every upgrade, until the next run. A failing check whose container health is still
+  `starting` now passes the refresh; after the start period a failing check still fails the unit.
+  `tests/health-refresh.sh` (workflow `health-refresh`) runs the unit on a real rootless podman
+  against stand-in containers, with the earlier unit as a control that must fail.
+
 - **First installs no longer fail at the admin settings when the database name does not resolve
   yet.** `scripts/admin-sync.sh sync` (run by `install.sh`) first waits until a new process in
   omnigent-server resolves the database host and reaches its port, at most

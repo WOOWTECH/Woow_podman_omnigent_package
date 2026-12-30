@@ -1,0 +1,43 @@
+name: health-refresh
+# Runs systemd/omnigent-server-health.service on a real rootless podman under systemd --user
+# (tests/health-refresh.sh): stand-in containers from a public image pinned by digest, no secrets,
+# nothing uploaded. Triggers: every pull request and every push to main that touches the unit, its
+# timer, the test or this workflow, or by hand.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/health-refresh.yml'
+      - 'systemd/omnigent-server-health.service'
+      - 'systemd/omnigent-server-health.timer'
+      - 'tests/health-refresh.sh'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/health-refresh.yml'
+      - 'systemd/omnigent-server-health.service'
+      - 'systemd/omnigent-server-health.timer'
+      - 'tests/health-refresh.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: health-refresh-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  health-refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: User manager with linger
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 1; done
+          podman --version
+      - name: Run the unit against stand-in containers
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          bash tests/health-refresh.sh
