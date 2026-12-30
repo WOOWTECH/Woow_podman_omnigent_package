@@ -272,7 +272,7 @@ canonical `connection_url`，因此 MCP 與 UI 的 origin 可以不同。Profile
 ### 從 0.21.0 到 0.23.0
 
 套件 `0.23.0-1` 把 server 升到 Home Assistant add-on 使用的 Omnigent 0.23.0（同一個 WOOW 原生 MCP
-wheel 與網頁介面）。server 第一次啟動時會執行 19 個上游 revision 加上一個合併 revision：上游 0.22、0.23
+wheel 與網頁介面）。server 第一次啟動時會執行 18 個上游 revision 加上一個合併 revision（共 19 個新的 migration 檔）：上游 0.22、0.23
 的資料庫 migration（其中兩個是上游自己的合併點）與 WOOW 的合併 revision `zb4c5d6e7f80`，無法反向：`scripts/upgrade.sh` 會先做完整備份，要回到舊版只能用該備份走
 [完整回復流程](docs/mcp-upgrade-rollback.md#full-rollback)。
 

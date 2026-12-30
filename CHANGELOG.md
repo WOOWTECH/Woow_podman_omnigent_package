@@ -5,8 +5,8 @@ of the runner image.
 
 ## 0.23.0-1 — unreleased
 
-**Take a full checkpoint before updating** (`scripts/upgrade.sh` takes it). The server runs 19
-upstream revisions plus one merge revision on its first start: the upstream 0.22 and 0.23
+**Take a full checkpoint before updating** (`scripts/upgrade.sh` takes it). The server runs 18
+upstream revisions plus one merge revision on its first start (19 new migration files): the upstream 0.22 and 0.23
 database migrations and the WOOW merge revision `zb4c5d6e7f80`. They are one-way: the way back is the
 [full rollback](docs/mcp-upgrade-rollback.md#full-rollback) with the pre-upgrade backup.
 

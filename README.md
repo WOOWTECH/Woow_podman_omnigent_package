@@ -311,10 +311,10 @@ browser login cookie. This uses the existing server port, network and persistent
 ### From 0.21.0 to 0.23.0
 
 Package `0.23.0-1` brings the server to the Omnigent version the Home Assistant add-on ships
-(0.23.0, the same WOOW native MCP wheel and web UI). On its first start the server runs 19 upstream
-revisions plus one merge revision: the upstream 0.22 and 0.23 migrations (workflows, session
+(0.23.0, the same WOOW native MCP wheel and web UI). On its first start the server runs 18 upstream
+revisions plus one merge revision (19 new migration files): the upstream 0.22 and 0.23 migrations (workflows, session
 journal, inbox items, memories, scheduled-task sources, kinds, shares and MCP services,
-conversation family and sidebar state, comment anchors; two of the 19 are upstream merge points)
+conversation family and sidebar state, comment anchors; two of the 18 are upstream merge points)
 and the WOOW merge revision `zb4c5d6e7f80`. They are one-way:
 `scripts/upgrade.sh` takes the checkpoint first, and the way back is the
 [full rollback](docs/mcp-upgrade-rollback.md#full-rollback) with that checkpoint.
