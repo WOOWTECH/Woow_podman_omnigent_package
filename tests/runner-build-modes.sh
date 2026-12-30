@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # tests/runner-build-modes.sh CHECKOUT TAG LIST: build the runner image from CHECKOUT the way
 # scripts/install.sh does (same podman build line, the checkout itself is the build context),
-# write the image's file list (path, type, mode, owner, link target; no times or sizes) to LIST,
+# write the image's file list (path, type, mode, owner, link target; no times or sizes; the build
+# time in npm's debug log name is replaced by <time>) to LIST,
 # then start the image the way the quadlet does (UserNS=keep-id:uid=1000,gid=1000, the image's
 # own tini entrypoint) and check that the runner can exec its tools and read the rootfs/ files.
 #
@@ -36,13 +37,14 @@ echo "--- image $(cut -c1-12 "$list.id")"
 
 cid=$(podman create "$tag")
 podman export "$cid" | python3 -c '
-import sys, tarfile
+import re, sys, tarfile
 kinds = {tarfile.DIRTYPE: "d", tarfile.SYMTYPE: "l", tarfile.LNKTYPE: "h"}
 with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
     rows = []
     for member in archive:
         name = member.name[2:] if member.name.startswith("./") else member.name
         name = "/" + name.strip("/")
+        name = re.sub(r"(/\.npm/_logs/)\d{4}-\d\d-\d\dT[\d_]+Z(-debug)", r"\1<time>\2", name)
         rows.append("%s %s %04o %d:%d %s" % (name, kinds.get(member.type, "f"), member.mode & 0o7777,
                                             member.uid, member.gid, member.linkname))
 for row in sorted(rows):
