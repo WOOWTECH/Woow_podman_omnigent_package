@@ -36,12 +36,16 @@ def upgrade_call(text):
 
 
 def logical_lines(text):
-    """(first line number, line) with backslash-newline continuations joined."""
+    """(first line number, line) with continued lines joined: a backslash-newline, or a line that
+    (without its comment) ends in &&, || or |, which bash continues on the next line."""
     start, parts = None, []
     for number, line in enumerate(text.splitlines(), 1):
         start = start or number
         if line.endswith("\\"):
             parts.append(line[:-1])
+            continue
+        if re.search(r"(?:&&|\|\|?)\s*$", strip_comment(line)):
+            parts.append(strip_comment(line))
             continue
         yield start, " ".join(parts + [line])
         start, parts = None, []
@@ -49,8 +53,12 @@ def logical_lines(text):
         yield start, " ".join(parts)
 
 
-# stage as a command word: at the start of a command, or after a list operator, !, ( or a keyword
-STAGE_CALL = re.compile(r"(?:^|[;&|!(]|\b(?:if|elif|while|until|then|do|else)\b)\s*stage\s")
+def strip_comment(line):
+    return re.sub(r"(?:^|\s)#.*", "", line)
+
+
+# stage as a command word: at the start of a command, after a list operator, !, ( or {, or a keyword
+STAGE_CALL = re.compile(r"(?:^|[;&|!({]|\b(?:if|elif|while|until|then|do|else)\b)\s*stage\s")
 # bash ignores errexit in a condition, after !, and in all but the last command of an && || list
 IGNORES_ERREXIT = re.compile(r"\|\||&&|^\s*(?:if|elif|while|until)\b|!\s*stage\s")
 
@@ -59,7 +67,7 @@ def stage_calls_ignoring_errexit(text):
     """Every stage call in a context where errexit does not stop a failing step inside it."""
     found = []
     for number, line in logical_lines(text):
-        code = re.sub(r"(?:^|\s)#.*", "", line)
+        code = strip_comment(line)
         if STAGE_CALL.search(code) and IGNORES_ERREXIT.search(code):
             found.append("line %d: %s" % (number, line.strip()))
     return found
@@ -124,6 +132,9 @@ class StageErrexit(unittest.TestCase):
             "a continued and list": "ready \\\n  && stage host host\n",
             "a continued or list": "stage host host \\\n  || echo failed\n",
             "a continued if": "if ready \\\n  && stage host host; then :; fi\n",
+            "a brace group in an or list": "{ stage host host; } || true\n",
+            "an and list continued without a backslash": "ready &&\n  stage host host\n",
+            "an or list continued without a backslash": "ready ||\n  stage host host\n",
         }
         for label, text in bad.items():
             with self.subTest(label):
@@ -133,7 +144,9 @@ class StageErrexit(unittest.TestCase):
                 "set +e\nstage upgrade upgrade\nrc=$?\nset -e\n"
                 "stage() { # stage NAME COMMAND...: never in an if, ! or && || context\n  :\n}\n"
                 "  # a comment: ready && stage host host\n"
-                "echo stage && echo staged\n")
+                "echo stage && echo staged\n"
+                "stage host host |\n  tee host.log\n"
+                "{ stage host host; }\n")
         self.assertEqual(stage_calls_ignoring_errexit(good), [])
 
 

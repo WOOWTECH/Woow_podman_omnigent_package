@@ -9,6 +9,11 @@
 # this test was written for: a checkout made under umask 077 has a 0700 rootfs/, and COPY rootfs/ /
 # used to make /usr unreadable inside the runner). Any other status: the test itself failed.
 #
+# RUNNER_BUILD_NO_CACHE=1 builds with --no-cache and fails if any step still comes from the
+# cache, so every image is a build of its own (the comparison of file lists needs that: buildah
+# reuses a COPY layer from another build when the content digest matches). The image ID goes to
+# LIST.id.
+#
 # Meant for a disposable CI machine (.github/workflows/runner-build-modes.yml): it builds images.
 set -euo pipefail
 
@@ -18,8 +23,16 @@ tag=$2
 list=$3
 
 echo "--- build $tag from a checkout with rootfs/ mode $(stat -c %a -- "$checkout/rootfs") (umask of the checkout)"
-podman build --format docker -t "$tag" --build-arg "BUILD_VERSION=ci" \
-  -f "$checkout/Containerfile.runner" "$checkout"
+no_cache=()
+[[ ${RUNNER_BUILD_NO_CACHE:-} == 1 ]] && no_cache=(--no-cache)
+podman build "${no_cache[@]}" --format docker -t "$tag" --build-arg "BUILD_VERSION=ci" \
+  -f "$checkout/Containerfile.runner" "$checkout" 2>&1 | tee "$list.build.log"
+if [[ ${#no_cache[@]} -gt 0 ]] && grep -q -- '--> Using cache' "$list.build.log"; then
+  echo "FAIL $tag: a step came from the cache despite --no-cache" >&2
+  exit 2
+fi
+podman image inspect --format '{{.Id}}' "$tag" >"$list.id"
+echo "--- image $(cut -c1-12 "$list.id")"
 
 cid=$(podman create "$tag")
 podman export "$cid" | python3 -c '

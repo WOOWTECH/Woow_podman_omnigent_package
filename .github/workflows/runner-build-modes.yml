@@ -12,8 +12,11 @@
 #   3. main before the fix, umask 022: must work (the normal checkout)
 #   4. this commit, umask 022: must work, and its file list (path, type, mode, owner, link) must
 #      equal build 3's: a normal checkout gives the same image as before. Build 2's list must too.
-# The umask 077 builds run first so a cached COPY layer from a normal checkout cannot hide the
-# defect. Nothing is pushed; no repository secret is used; only the file lists are uploaded.
+# Every build uses --no-cache (RUNNER_BUILD_NO_CACHE=1, the script fails if a step still comes
+# from the cache), and the comparison first checks that the four image IDs differ: buildah reuses a
+# COPY layer from another build when the content digest matches, so cached builds would compare one
+# image with itself. Nothing is pushed; no repository secret is used; only the file lists, image IDs
+# and build logs are uploaded.
 name: runner-build-modes
 
 on:
@@ -35,6 +38,7 @@ jobs:
     env:
       BEFORE_FIX: 753ec5be570a3271ebb2ef1f87da20e66943c2de
       REPO_URL: https://github.com/${{ github.repository }}.git
+      RUNNER_BUILD_NO_CACHE: "1"
     steps:
       - name: Clone the two commits under umask 077 and 022
         run: |
@@ -78,6 +82,12 @@ jobs:
         run: |
           set -euo pipefail
           cd "$WORK/lists"
+          for l in before-077 fix-077 before-022 fix-022; do
+            echo "$l image $(cut -c1-12 "$l.txt.id")"
+          done
+          ids=$(cat ./*.txt.id | sort -u | wc -l)
+          [[ $ids -eq 4 ]] || { echo "::error::expected 4 separate images, got $ids distinct IDs"; exit 1; }
+          echo "OK   four separate builds (no step from the cache, four image IDs)"
           for l in fix-022 fix-077; do
             if diff -u before-022.txt "$l.txt"; then
               echo "OK   $l: same $(wc -l <"$l.txt") entries, modes and owners as before-022"
@@ -88,7 +98,7 @@ jobs:
           done
           echo "before-077 vs before-022 (the defect, for the record):"
           diff before-022.txt before-077.txt || true
-          sha256sum ./*.txt | tee SHA256SUMS
+          sha256sum ./*.txt ./*.txt.id | tee SHA256SUMS
 
       - name: Upload the file lists
         if: always()
