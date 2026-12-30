@@ -280,6 +280,24 @@ class StateAndSafetyTests(unittest.TestCase):
             change(actual)
             with self.subTest(actual=actual), self.assertRaises(legacy.FixtureError):
                 legacy.compare_snapshot(baseline, actual)
+        # A newer version may add fields to a record; the seeded values must stay as they were.
+        added = copy.deepcopy(baseline)
+        added["task"]["kind"] = "automation"
+        added["sessions"]["shared"]["family_id"] = None
+        legacy.compare_snapshot(baseline, added)
+        for change in (lambda s: s["task"].pop("state"),
+                       lambda s: s["task"].update(state=None),
+                       lambda s: s["sessions"]["shared"]["items"].append(copy.deepcopy(s["sessions"]["shared"]["items"][0]))):
+            actual = copy.deepcopy(added)
+            change(actual)
+            with self.subTest(changed=actual), self.assertRaises(legacy.FixtureError):
+                legacy.compare_snapshot(baseline, actual)
+
+    def test_heads_of_each_package_version(self):
+        self.assertEqual(legacy.HEADS, {("d0a1f879a01d", "absent"), ("za3b4c5d6e7f", "present"),
+                                        ("zb4c5d6e7f80", "present")})
+        # Seeding happens on the version upgraded from: either 0.21.0 head, never 0.23.0.
+        self.assertEqual(legacy.SEED_HEADS, {("d0a1f879a01d", "absent"), ("za3b4c5d6e7f", "present")})
 
 
 

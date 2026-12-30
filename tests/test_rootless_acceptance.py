@@ -380,7 +380,7 @@ bash() {
   [[ $fault == succeeded ]]
 }
 legacy_fixture() {
-  [[ $* == 'inspect za3b4c5d6e7f present' && $fault != schema ]] || return 1
+  [[ $* == 'inspect zb4c5d6e7f80 present' && $fault != schema ]] || return 1
   printf 'schema\n' >> "$work/proofs"
 }
 assert_writers_stopped() {
@@ -426,7 +426,7 @@ git() {
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
                 repo = Path(directory) / "candidate"; repo.mkdir()
                 legacy = Path(directory) / "legacy"; legacy.mkdir()
-                (repo / "VERSION").write_text("0.21.0-7\n")
+                (repo / "VERSION").write_text("0.23.0-1\n")
                 (legacy / "VERSION").write_text("wrong\n" if fault == "version" else "0.21.0-2\n")
                 if fault == "same-path": legacy = repo
                 head = "" if fault == "missing-head" else "a" * 40

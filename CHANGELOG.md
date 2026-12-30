@@ -3,7 +3,39 @@
 Versions are `<omnigent version>-<package revision>`, the same string as `VERSION` and the tag
 of the runner image.
 
-## Unreleased
+## 0.23.0-1 — unreleased
+
+**Take a full checkpoint before updating** (`scripts/upgrade.sh` takes it). The server runs the
+upstream 0.22 and 0.23 database migrations (19 revisions) and the WOOW merge revision
+`zb4c5d6e7f80` on its first start. They are one-way: the way back is the
+[full rollback](docs/mcp-upgrade-rollback.md#full-rollback) with the pre-upgrade backup.
+
+- **Omnigent 0.21.0 → 0.23.0, the version the Home Assistant add-on ships** (add-on 0.1.25 and
+  later). The server is the generic WOOW native MCP build `0.23.0-mcp.1` from WOOWTECH/omnigent
+  `164c61f` (run 45106559096, attempt 2): the same wheel (`2ab28336…`) and web UI as the add-on,
+  in the `server` variant on `ghcr.io/omnigent-ai/omnigent-server:v0.23.0`, pinned by tag and
+  multi-arch digest `sha256:70d22fed…`. `config/server-image.json` is that build's receipt: the
+  image's own `WOOW_BUILD_RECEIPT.json` joined with the registry index, as the producer's
+  manifest step writes it. The runner installs `omnigent==0.23.0`; Pi stays `0.85.1`.
+- Existing MCP profile URLs and revocations are kept (the MCP table is not changed).
+- Upstream highlights: automations from schedules, Jira, Slack, GitHub, Linear or PagerDuty,
+  shareable read-only; `@` tags sessions and files in the composer; session grids and workspace
+  content search are on by default; `/rewind` in Claude chats; better pull request review.
+- 0.23.0 turns on more features by default (automations, the user inbox, session grids, sidebar
+  grouping, workspace content search and others). `OMNIGENT_FEATURES` stays
+  `usage_page,harness_install`; write `-<name>` to turn a default off. `custom_agents_settings_ui`
+  is retired: the server ignores it with a warning. Any other unknown name stops the server.
+- Agents on native harnesses use the harness's own shell and file tools instead of Omnigent's
+  `sys_os_*` tools (upstream breaking change). A runner on omnigent 0.20.0 or 0.21.0 still
+  connects to this server.
+- Tests: `tests/rootless-legacy-fixtures.py` knows the three package heads and accepts fields a
+  newer version adds to a record, never a changed or dropped one; the rootless acceptance
+  upgrades 0.21.0-2 to this version. New `.github/workflows/omnigent-023.yml`: a clean install,
+  the README upgrade from 0.21.0-5 and from 0.21.0-7 with real data and the full rollback back
+  (`tests/release-upgrade-ci.sh`), and a trivial task the runner does through the server without
+  any model (`tests/runner-task.py`).
+
+## Unreleased (0.21.0 line, carried into 0.23.0-1)
 
 - **The health refresh no longer fails right after a restart of omnigent-server.**
   `omnigent-server-health.service` (run every 30 s by its timer) failed when it ran while

@@ -18,7 +18,7 @@ spec.loader.exec_module(verify)
 class ReceiptTests(unittest.TestCase):
     def test_candidate_version_matches_runner_unit_and_acceptance_contract(self):
         version = (REPO / "VERSION").read_text().strip()
-        self.assertEqual(version, "0.21.0-7")
+        self.assertEqual(version, "0.23.0-1")
         self.assertIn("Image=localhost/woow-omnigent-runner:" + version + "\n",
                       (REPO / "quadlet/omnigent-runner.container").read_text())
         self.assertIn('$(<"$REPO/VERSION") == ' + version,
@@ -33,16 +33,16 @@ class ReceiptTests(unittest.TestCase):
             shutil.copyfile(REPO / name, self.repo / name)
         self.receipt = {
             "schemaVersion": 1, "publishable": True, "component": "server", "variant": "server",
-            "coreVersion": "0.21.0", "sourceCommit": "a" * 40,
+            "coreVersion": "0.23.0", "sourceCommit": "a" * 40,
             "wheelSha256": "b" * 64, "uiSha256": "c" * 64,
             "contentSha256": "1" * 64, "contentManifestSha256": "2" * 64,
             "image": "ghcr.io/woowtech/omnigent-server-kubernetes@sha256:" + "d" * 64,
             "imageDigest": "sha256:" + "d" * 64,
-            "baseImage": "ghcr.io/omnigent-ai/omnigent-server:v0.21.0@sha256:" + "e" * 64,
+            "baseImage": "ghcr.io/omnigent-ai/omnigent-server:v0.23.0@sha256:" + "e" * 64,
             "architecture": ["linux/amd64", "linux/arm64"],
             "platforms": [{"architecture": "linux/" + arch, "image": "ghcr.io/woowtech/omnigent-server-kubernetes@sha256:" + digest * 64}
                           for arch, digest in (("amd64", "3"), ("arm64", "4"))],
-            "tag": "ghcr.io/woowtech/omnigent-server-kubernetes:0.21.0-mcp.1-server-sha-" + "a" * 40 + "-run-123-1",
+            "tag": "ghcr.io/woowtech/omnigent-server-kubernetes:0.23.0-mcp.1-server-sha-" + "a" * 40 + "-run-123-1",
             "runId": "123", "runAttempt": "1",
             "ci": {"GITHUB_REPOSITORY": "WOOWTECH/omnigent", "GITHUB_SHA": "a" * 40,
                    "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"},
@@ -52,7 +52,7 @@ class ReceiptTests(unittest.TestCase):
         self.info = {"Config": {"Labels": {"org.opencontainers.image.revision": "a" * 40,
                                           "io.woowtech.omnigent.base-image": self.receipt["baseImage"]}},
                      "Architecture": "arm64", "RepoDigests": [self.receipt["image"]]}
-        self.runtime = {"coreVersion": "0.21.0", "receipt": self.receipt}
+        self.runtime = {"coreVersion": "0.23.0", "receipt": self.receipt}
 
     def test_runtime_probe_selects_generic_security_variant(self):
         import contextlib
@@ -67,12 +67,12 @@ class ReceiptTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0)
 
         with patch("subprocess.run", side_effect=generic_runtime), \
-             patch("importlib.metadata.version", return_value="0.21.0"), \
+             patch("importlib.metadata.version", return_value="0.23.0"), \
              patch("pathlib.Path.read_text", return_value=json.dumps(self.receipt)), \
              patch("sys.argv", ["probe", self.receipt["sourceCommit"]]), \
              contextlib.redirect_stdout(io.StringIO()) as output:
             exec(verify.RUNTIME_PROBE, {})
-        self.assertEqual(json.loads(output.getvalue())["coreVersion"], "0.21.0")
+        self.assertEqual(json.loads(output.getvalue())["coreVersion"], "0.23.0")
 
     def test_image_probe_inspects_requested_docker_platform(self):
         import contextlib
@@ -119,8 +119,8 @@ class ReceiptTests(unittest.TestCase):
                     self.assertEqual(inspect[-1], self.receipt["image"])
 
     def test_package_revision_is_independent_of_woow_image_tag(self):
-        (self.repo / "VERSION").write_text("0.21.0-17\n")
-        (self.repo / "quadlet/omnigent-runner.container").write_text("Image=localhost/woow-omnigent-runner:0.21.0-17\n")
+        (self.repo / "VERSION").write_text("0.23.0-17\n")
+        (self.repo / "quadlet/omnigent-runner.container").write_text("Image=localhost/woow-omnigent-runner:0.23.0-17\n")
         verify.check_receipt(self.repo, self.receipt)
         verify.check_runtime(self.receipt, self.info, self.runtime)
 

@@ -1,15 +1,22 @@
 # Native MCP package upgrade and full rollback
 
-Packages from **0.21.0-3** on target the WOOW native MCP server on upstream **0.21.0**. The host stays
-0.21.0, Pi stays 0.85.1, and the existing runner base stays unchanged. Native MCP uses the
-existing server port and PostgreSQL/artifact volumes. Run host commands as the normal user
-who owns the rootless installation.
+Packages from **0.21.0-3** on target the WOOW native MCP server; **0.23.0-1** moves it from upstream
+**0.21.0** to **0.23.0** (host 0.23.0), Pi stays 0.85.1, and the existing runner base stays
+unchanged. Native MCP uses the existing server port and PostgreSQL/artifact volumes. Run host
+commands as the normal user who owns the rootless installation.
 
 The package pins the generic server artifact from source
-`459340b0d9516fd3ecb4c35a95eb6e17cc3a5340`, CI run `44896274348` attempt `1`.
-`config/server-image.json` is the unchanged producer receipt for both architectures; its
-SHA-256 is `c8e3fabb5b70ea4405edf2265324abb9fd9723a97e634cbefc6a0826a32d10c0`.
+`164c61f071d5598a9f8d7b4def278b66e906bfe3`, CI run `45106559096` attempt `2`.
+`config/server-image.json` is that build's receipt for both architectures (the image's
+`WOOW_BUILD_RECEIPT.json` joined with the registry index, as the producer's manifest step writes
+it); its SHA-256 is `539c1dc1d8c2d4043110630e1d6e881005bcc452134952d6c512f31329a55063`.
 The pinned index digest is
+`sha256:70d22fed3a972fe26ece90b19ff854e36eb3e6c802547e0e45b8b279dda9867b`.
+Database heads: `d0a1f879a01d` up to 0.21.0-2, `za3b4c5d6e7f` (MCP profiles) from 0.21.0-3 to
+0.21.0-7, `zb4c5d6e7f80` (merge with the upstream 0.23.0 head) from 0.23.0-1. Every step to a
+later head is one-way: the way back is the full rollback below with the pre-upgrade checkpoint.
+Up to 0.21.0-7 this package pinned source `459340b0d9516fd3ecb4c35a95eb6e17cc3a5340`, run
+`44896274348` attempt `1`, index
 `sha256:7627b7a4dff2c16cbec16e8b0198b04078cbc0c4f102e44fcdd1b6e77d919f8e`.
 Complete the rootless acceptance procedure below before rollout. Merge/release/deployment
 remain separately coordinated actions.

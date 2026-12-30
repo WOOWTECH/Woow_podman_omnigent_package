@@ -2,7 +2,7 @@
 
 [![Podman](https://img.shields.io/badge/Podman-%E2%89%A54.9%20rootless-892CA0)](https://podman.io)
 [![Quadlet](https://img.shields.io/badge/units-Quadlet%20%2B%20systemd-orange)](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html)
-[![Omnigent](https://img.shields.io/badge/omnigent-0.21.0-blueviolet)](https://github.com/omnigent-ai/omnigent)
+[![Omnigent](https://img.shields.io/badge/omnigent-0.23.0-blueviolet)](https://github.com/omnigent-ai/omnigent)
 [![pi-coding-agent](https://img.shields.io/badge/pi--coding--agent-0.85.1-blue)](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -32,7 +32,7 @@ rootless Podman 三容器組，由 systemd 監管：**Postgres**、上游 **serv
 | | |
 |---|---|
 | **Web UI** | 預設 `http://127.0.0.1:8000/`；對外門面是同一台主機上的 tailnet 或 tunnel |
-| **Server** | 上游 `ghcr.io/omnigent-ai/omnigent-server:v0.21.0`，以 tag 加映像 digest 固定，不自行建置 |
+| **Server** | 上游 `ghcr.io/omnigent-ai/omnigent-server:v0.23.0` 的 WOOW 原生 MCP 版本，以 tag 加映像 digest 固定，不自行建置 |
 | **Database** | 自己的 `postgres:16.15-alpine3.24` 容器（以 digest 固定）與 volume，永不對外 publish |
 | **Runner** | 常駐 sidecar，內含 pi 0.85.1 與 `pi-code` wrapper，掛在 `/data/pi-agent`；自己維持登入有效，主機常駐程式掛掉時會重新啟動 |
 | **Secrets** | 安裝時產生的 podman secret：資料庫密碼（檔案掛載）、`DATABASE_URL`、admin 密碼（僅 server）、操作帳號密碼（僅 runner） |
@@ -265,6 +265,23 @@ localhost、127.0.0.1、::1 可用 HTTP；不接受帳密、query、fragment 或
 canonical `connection_url`，因此 MCP 與 UI 的 origin 可以不同。Profile URL 是憑證，不放入存取日誌、
 截圖或公開報告。反向代理需保留 MCP 路徑，支援 POST/GET/DELETE 與串流，不能要求瀏覽器登入 cookie。
 沿用既有 server port、network 與持久化 volumes。
+
+### 從 0.21.0 到 0.23.0
+
+套件 `0.23.0-1` 把 server 升到 Home Assistant add-on 使用的 Omnigent 0.23.0（同一個 WOOW 原生 MCP
+wheel 與網頁介面）。server 第一次啟動時會執行上游 0.22、0.23 的 19 個資料庫 migration 與 WOOW 的合併
+revision `zb4c5d6e7f80`，無法反向：`scripts/upgrade.sh` 會先做完整備份，要回到舊版只能用該備份走
+[完整回復流程](docs/mcp-upgrade-rollback.md#full-rollback)。
+
+- 升級時為了備份會先停止 omnigent-server 與 omnigent-runner，接著下載新的 server 映像、在主機上依新
+  版號重建 runner 映像，再重新啟動：在這台主機 runner 上執行中的 session 會中斷，期間網頁無法使用。
+- `OMNIGENT_FEATURES` 維持 `usage_page,harness_install`。0.23.0 預設開啟更多功能；
+  `custom_agents_settings_ui` 已退役（只記警告），其他不認得的名稱會讓 server 無法啟動。
+- 使用原生 harness 的 agent 改用 harness 自己的 shell 與檔案工具，不再使用 Omnigent 的 `sys_os_*`。
+- `.github/workflows/omnigent-023.yml` 在拋棄式 amd64 runner（私有 Pi 狀態）上驗證：全新安裝；從
+  `0.21.0-5` 與 `0.21.0-7` 的 git checkout 帶真實資料升級（兩個帳號、含項目與權限的 session、agent、
+  暫停的 automation、artifact、features 設定與 Settings > Sharing 選項），升級後逐筆檢查；runner
+  不經任何模型經由 server 完成一個簡單任務；再走完整回復流程回到原版本。
 
 ### 從 0.19.1 到 0.21.0
 

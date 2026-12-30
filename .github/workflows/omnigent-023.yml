@@ -1,0 +1,128 @@
+# .github/workflows/omnigent-023.yml: Omnigent 0.23.0 (package 0.23.0-1) on disposable GitHub-hosted
+# runners. Nothing is published: images are pulled by digest or built on the runner and thrown away.
+#
+#   offline          the pinned server receipt, unit tests of the receipt, fixtures and harnesses,
+#                    shellcheck of the new scripts
+#   clean install    tests/fresh-install-ci.sh (one first install, as on a new device), then the
+#                    runner's versions and tests/runner-task.py (the runner does a trivial task
+#                    through the server, without any model)
+#   upgrade from     tests/release-upgrade-ci.sh: a released package from a git checkout, real data
+#                    (accounts, sessions with items and grants, an agent, a paused automation,
+#                    artifacts, the features setting, the Settings > Sharing choices), the README
+#                    upgrade to this commit, every record checked, the runner task, then the full
+#                    rollback back to the released package
+#   health refresh   tests/health-refresh.sh, as in health-refresh.yml
+#
+# No repository secret is used and no model provider is contacted. Generated passwords stay on the
+# runner and are masked in the log; only fixed result fields are uploaded (7 days).
+name: omnigent-023
+
+on:
+  push:
+    branches: [feat/omnigent-0.23-20261230]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: omnigent-023-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pinned server receipt agrees with the package
+        run: python3 scripts/verify-server-image.py
+      - name: Unit tests
+        run: |
+          for t in test_package test_rootless_acceptance test_rootless_legacy test_settings test_database_wait; do
+            python3 -m unittest discover -s tests -p "$t.py"
+          done
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck -x tests/release-upgrade-ci.sh tests/rootless-acceptance.sh tests/fresh-install-ci.sh
+
+  clean-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A first install on a fresh runner
+        env:
+          FRESH_INSTALL_JOB: '1'
+        run: bash tests/fresh-install-ci.sh
+      - name: Runner versions and a trivial runner task without a model
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          podman exec omnigent-runner python3 -c 'import importlib.metadata as m; assert m.version("omnigent") == "0.23.0"; print("PASS runner omnigent", m.version("omnigent"))'
+          podman exec omnigent-runner pi --version | grep -F '0.85.1' >/dev/null && echo 'PASS runner Pi 0.85.1'
+          python3 tests/runner-task.py
+      - name: Publish only the sanitized result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clean-install-result
+          path: ${{ runner.temp }}/fresh-install/result.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  upgrade:
+    name: upgrade from ${{ matrix.from }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      max-parallel: 2
+      fail-fast: false
+      matrix:
+        include:
+          # an earlier release that is still in use
+          - {from: 0.21.0-5, commit: fa10bbb585e2150f9758fd20a884e579e27df017}
+          # the latest release
+          - {from: 0.21.0-7, commit: ae4632b4a575b257665777f9161b7b87f4106055}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Released package, real data, upgrade, full rollback
+        env:
+          UPGRADE_FROM_COMMIT: ${{ matrix.commit }}
+          UPGRADE_FROM_VERSION: ${{ matrix.from }}
+        run: bash tests/release-upgrade-ci.sh
+      - name: Publish only the sanitized result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-from-${{ matrix.from }}-result
+          path: ${{ runner.temp }}/release-upgrade/result.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  health-refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: User manager with linger
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 1; done
+          podman --version
+      - name: Run the unit against stand-in containers
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          bash tests/health-refresh.sh
