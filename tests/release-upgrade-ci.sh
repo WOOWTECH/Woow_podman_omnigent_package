@@ -10,7 +10,9 @@
 # 1. A fresh rootless podman 4.9 host under systemd --user (as tests/fresh-install-ci.sh).
 # 2. The released package installed from a git checkout, as on a host: scripts/install.sh. Up to
 #    0.21.0-7 a first install can stop at the admin settings while the database name does not
-#    resolve yet (fixed after 0.21.0-7); the idempotent install is then run again, at most 3 times.
+#    resolve yet (fixed after 0.21.0-7), and the runner, started before the operator account
+#    exists, retries its login for 5 minutes; the idempotent install is then run again once the
+#    runner has settled, at most 3 times.
 # 3. Real data on the released version: two accounts (an admin and a member) with passwords, a
 #    private and a shared session with six items and their grants, an agent, a paused automation
 #    and artifacts (tests/rootless-legacy-fixtures.py, seeded through the installed stores); the
@@ -86,12 +88,17 @@ finish() {
     # Script messages only (install/upgrade/restore print no secret by design; the values are
     # masked above as well). Never the full stage log.
     if [[ -f $work/$phase.log ]]; then
-      echo "--- $phase: last script messages"
-      grep -E '^(==|  (PASS|FAIL)|PASS |FAIL |\[[a-z-]+\] |ERROR|WARN|ok |error)' "$work/$phase.log" | tail -n 40 | scrub
+      echo "--- $phase: script messages (errors, warnings, failed checks, last 60)"
+      grep -E '^(==|  FAIL|FAIL |\[[a-z-]+\] )|ERROR|WARN|[Ff]ailed|refused' "$work/$phase.log" | tail -n 60 | scrub
     fi
+    for container in omnigent-runner omnigent-server; do
+      echo "--- $container: state and last 60 log lines"
+      podman inspect "$container" --format '{{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}} {{.State.Error}}' 2>&1 | scrub
+      podman logs --tail 60 "$container" 2>&1 | scrub
+    done
     for unit in omnigent-server omnigent-runner; do
-      echo "--- journal: $unit.service (last 40 lines)"
-      sudo journalctl --no-pager -o short-iso -n 40 "_UID=$(id -u)" "_SYSTEMD_USER_UNIT=$unit.service" 2>&1 | scrub
+      echo "--- user journal: $unit.service (last 30 lines)"
+      journalctl --user --no-pager -o short-iso -n 30 -u "$unit.service" 2>&1 | scrub
     done
   fi
   jq -n --arg status "$([[ $rc == 0 && $phase == complete ]] && echo passed || echo failed)" \
@@ -187,12 +194,24 @@ install_released() {
   local try
   for try in 1 2 3; do
     install_attempts=$try
-    if bash "$pkg/scripts/install.sh" --yes --port "$port" \
+    # The same arguments as the rootless acceptance's install of 0.21.0-2.
+    if bash "$pkg/scripts/install.sh" --yes --port "$port" --pi-state private \
       --set OMNIGENT_ACCOUNTS_BASE_URL="$base" --set OMNIGENT_FEATURES=usage_page </dev/null; then
       return 0
     fi
     echo "== install attempt $try failed; the install is idempotent, running it again"
-    sleep 20
+    runner_settled || echo "== the runner did not settle within 7 minutes"
+  done
+  return 1
+}
+runner_settled() { # up to 7 minutes: the runner's login retries end when the operator exists
+  local i
+  for ((i = 0; i < 84; i++)); do
+    if systemctl --user is-active --quiet omnigent-runner.service &&
+      grep -q 'tailing' <<<"$(podman logs omnigent-runner 2>&1)"; then
+      return 0
+    fi
+    sleep 5
   done
   return 1
 }
