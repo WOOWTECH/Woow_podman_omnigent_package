@@ -41,7 +41,7 @@ jobs:
         run: python3 scripts/verify-server-image.py
       - name: Unit tests
         run: |
-          for t in test_package test_rootless_acceptance test_rootless_legacy test_settings test_database_wait; do
+          for t in test_package test_rootless_acceptance test_rootless_legacy test_settings test_database_wait test_release_upgrade_ci; do
             python3 -m unittest discover -s tests -p "$t.py"
           done
       - name: shellcheck
@@ -66,7 +66,9 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           podman exec omnigent-runner python3 -c 'import importlib.metadata as m; assert m.version("omnigent") == "0.23.0"; print("PASS runner omnigent", m.version("omnigent"))'
-          podman exec omnigent-runner pi --version | grep -F '0.85.1' >/dev/null && echo 'PASS runner Pi 0.85.1'
+          pi_version=$(podman exec omnigent-runner pi --version)
+          grep -qwF '0.85.1' <<<"$pi_version" || { echo 'FAIL runner Pi is not 0.85.1'; exit 1; }
+          echo 'PASS runner Pi 0.85.1'
           python3 tests/runner-task.py
       - name: Publish only the sanitized result
         if: always()

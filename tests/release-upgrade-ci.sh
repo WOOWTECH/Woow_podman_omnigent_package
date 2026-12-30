@@ -125,14 +125,19 @@ finish() {
 }
 trap finish EXIT
 stage() { # stage NAME COMMAND...: private log, fixed PASS/FAIL line
+  # Call it as a plain command only, never in an if, !, && or || context: bash ignores errexit in
+  # everything such a context runs, the (set -e; ...) subshell below included, so a failing step
+  # inside the stage would not stop it (tests/test_release_upgrade_ci.py). To keep going after a
+  # failed stage, turn errexit off around the call and read $?; the caller's errexit is kept.
   phase=$1
   shift
   printf 'RUN %s\n' "$phase"
-  local rc=0
+  local rc=0 errexit=0
+  [[ $- != *e* ]] || errexit=1
   set +e
   (set -e; "$@") >"$work/$phase.log" 2>&1
   rc=$?
-  set -e
+  ((errexit == 0)) || set -e
   ((rc == 0)) || return "$rc"
   completed+=("$phase")
   printf 'PASS %s\n' "$phase"
@@ -225,7 +230,9 @@ completed+=("$phase")
 printf 'PASS %s (%s attempt(s))\n' "$phase" "$install_attempts"
 mask_secrets
 versions() { # versions CORE
-  podman exec omnigent-runner pi --version | grep -F '0.85.1'
+  local pi
+  pi=$(podman exec omnigent-runner pi --version)
+  grep -qwF '0.85.1' <<<"$pi"
   podman exec omnigent-runner python3 -c 'import importlib.metadata, sys; assert importlib.metadata.version("omnigent") == sys.argv[1]' "$1"
 }
 stage released-versions versions 0.21.0
@@ -295,8 +302,10 @@ upgrade() {
 health_monitor >"$work/health-upgrade.txt" &
 monitor=$!
 start=$SECONDS
-rc=0
-stage upgrade upgrade || rc=$?
+set +e
+stage upgrade upgrade
+rc=$?
+set -e
 upgrade_seconds=$((SECONDS - start))
 sleep 3
 kill "$monitor" 2>/dev/null || true
@@ -321,7 +330,10 @@ rollback() {
   state_dir=$HOME/.local/state/woow-quadlet/omnigent
   snapshot=$(find "$state_dir/rollback" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)
   backup=$(find "$HOME/backups/omnigent" -mindepth 2 -maxdepth 2 -name checkpoint.json -printf '%h\n' | sort | tail -n 1)
-  test -f "$snapshot/manifest" && test -d "$snapshot/files" && test -f "$backup/checkpoint.json"
+  # One check per line: in an && list errexit only sees the last command.
+  test -f "$snapshot/manifest"
+  test -d "$snapshot/files"
+  test -f "$backup/checkpoint.json"
   # 1. writers stopped
   systemctl --user stop omnigent-server-health.timer omnigent-runner.service omnigent-server.service
   # 3. the old unit files and install manifest from the upgrade's snapshot

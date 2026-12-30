@@ -5,9 +5,9 @@ of the runner image.
 
 ## 0.23.0-1 — unreleased
 
-**Take a full checkpoint before updating** (`scripts/upgrade.sh` takes it). The server runs the
-upstream 0.22 and 0.23 database migrations (19 revisions) and the WOOW merge revision
-`zb4c5d6e7f80` on its first start. They are one-way: the way back is the
+**Take a full checkpoint before updating** (`scripts/upgrade.sh` takes it). The server runs 19
+upstream revisions plus one merge revision on its first start: the upstream 0.22 and 0.23
+database migrations and the WOOW merge revision `zb4c5d6e7f80`. They are one-way: the way back is the
 [full rollback](docs/mcp-upgrade-rollback.md#full-rollback) with the pre-upgrade backup.
 
 - **Omnigent 0.21.0 → 0.23.0, the version the Home Assistant add-on ships** (add-on 0.1.25 and

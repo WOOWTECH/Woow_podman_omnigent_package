@@ -232,22 +232,25 @@ git pull
 scripts/upgrade.sh
 ```
 
-從 **0.21.0-3** 升級時，server 映像與資料庫結構都不變：`git pull` 後執行 `scripts/upgrade.sh`
-即可，runner 映像會在主機上依新版號重建（小主機約 5 分鐘）。從 **0.21.0-2 或更早**（還沒有原生 MCP）
-升級，請依[升級與完整回復流程](docs/mcp-upgrade-rollback.md)操作。
-套件已固定來源 `459340b` 的 WOOW 通用 server `tag@digest`，並原樣納入 producer receipt
-`config/server-image.json`，記錄來源 commit、wheel/UI hash、架構與 CI run。dry-run 檢查這些資料，container smoke 另外比對實際映像與
-映像內 receipt。套件修訂為 0.21.0-7；核心與 host 維持 0.21.0、Pi 維持 0.85.1、runner 基底維持原樣。
-WOOW server 的 build tag 不需要與上游版號字串相同。
+升級到 `0.23.0-1` 會同時改變三件事：server 映像（從 Omnigent 0.21.0 換成 0.23.0 的 WOOW 原生 MCP
+版本）、資料庫（server 第一次啟動時執行無法反向的 migration），以及 runner 映像（在主機上依新版號
+重建，內含 `omnigent==0.23.0`，Pi 維持 `0.85.1`）。**請先做完整備份**：`scripts/upgrade.sh` 在安裝
+任何東西之前會先執行 `backup.sh --stop --include-secrets`，這份備份是回到舊版的唯一方法。升級期間
+omnigent-server 與 omnigent-runner 會停止並重新啟動（不只一次）：在這台主機 runner 上執行中的 session
+會中斷，連到這個 server 的 agent 會重新連線。小主機上重建 runner 映像需要好幾分鐘。
 
-從 0.21.0-6 或 0.21.0-5 升級時，server 映像 pin、資料庫結構與 runner 映像內容（`Containerfile.runner`、
-`rootfs/`）都不變，只有主機上的腳本改變；runner 標籤改為 0.21.0-7，主機若沒有此映像會在主機上建置（大多
-沿用先前映像的建置快取），升級可能重新啟動服務。從 0.21.0-4 升級時，請先在主機安裝 WOOWTECH Cockpit
-2026.12.12.1 以上版本（在 Cockpit 的 checkout 執行 `scripts/manage.py install`）並重新讀取設定頁，再升級
-本套件；舊版 Cockpit 無法對新版套件重試或同步保存的管理員密碼。舊套件本身仍接受有歧義的空請求。以這個方式
-從 0.21.0-5 升級到 0.21.0-6、依[完整回復流程](docs/mcp-upgrade-rollback.md#full-rollback)回到 0.21.0-5、
-再升級回去，已在一台拋棄式 amd64 VM（獨立 Pi 資料）上跑過一次；尚未在正式主機、arm64 或共用 Pi 資料模式上
-驗證。CI 的拋棄式驗收是從 0.21.0-2 升級。
+從 **0.21.0-3 到 0.21.0-7** 升級，`git pull` 後執行 `scripts/upgrade.sh` 就是全部步驟，細節見下方
+「從 0.21.0 到 0.23.0」。從 **0.21.0-4 或更早**升級，請先在主機安裝 WOOWTECH Cockpit 2026.12.12.1
+以上版本（在 Cockpit 的 checkout 執行 `scripts/manage.py install`）並重新讀取設定頁；舊版 Cockpit
+無法對本套件重試或同步保存的管理員密碼。從 **0.21.0-2 或更早**（還沒有原生 MCP）升級，請依
+[升級與完整回復流程](docs/mcp-upgrade-rollback.md)操作。
+
+套件固定 WOOWTECH/omnigent `164c61f` 建置的 WOOW 通用 server `tag@digest`，並在
+`config/server-image.json` 記錄這次建置：映像內的 `WOOW_BUILD_RECEIPT.json` 加上 registry index
+（來源 commit、wheel/UI hash、支援架構與 CI run）。dry-run 檢查這些資料，container smoke 另外比對
+實際映像與映像內 receipt。WOOW server 的 build tag 不需要與上游版號字串相同。從 `0.21.0-5` 與
+`0.21.0-7` 帶資料升級及完整回復，已在拋棄式 amd64 CI runner（私有 Pi 資料）上跑過；rootless 驗收是
+從 `0.21.0-2` 升級。尚未在正式主機、arm64 或共用 Pi 資料模式上驗證。
 
 `upgrade.sh` 先保存舊 units，再執行 `backup.sh --stop --include-secrets`。失敗時放回舊 units，
 **保持 runner/server 停止**，印出對應的 `restore.sh --with-secrets` 指令。必須同時還原資料庫、
@@ -269,8 +272,8 @@ canonical `connection_url`，因此 MCP 與 UI 的 origin 可以不同。Profile
 ### 從 0.21.0 到 0.23.0
 
 套件 `0.23.0-1` 把 server 升到 Home Assistant add-on 使用的 Omnigent 0.23.0（同一個 WOOW 原生 MCP
-wheel 與網頁介面）。server 第一次啟動時會執行上游 0.22、0.23 的 19 個資料庫 migration 與 WOOW 的合併
-revision `zb4c5d6e7f80`，無法反向：`scripts/upgrade.sh` 會先做完整備份，要回到舊版只能用該備份走
+wheel 與網頁介面）。server 第一次啟動時會執行 19 個上游 revision 加上一個合併 revision：上游 0.22、0.23
+的資料庫 migration（其中兩個是上游自己的合併點）與 WOOW 的合併 revision `zb4c5d6e7f80`，無法反向：`scripts/upgrade.sh` 會先做完整備份，要回到舊版只能用該備份走
 [完整回復流程](docs/mcp-upgrade-rollback.md#full-rollback)。
 
 - 升級時為了備份會先停止 omnigent-server 與 omnigent-runner，接著下載新的 server 映像、在主機上依新
