@@ -2,7 +2,7 @@
 
 [![Podman](https://img.shields.io/badge/Podman-%E2%89%A54.9%20rootless-892CA0)](https://podman.io)
 [![Quadlet](https://img.shields.io/badge/units-Quadlet%20%2B%20systemd-orange)](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html)
-[![Omnigent](https://img.shields.io/badge/omnigent-0.21.0-blueviolet)](https://github.com/omnigent-ai/omnigent)
+[![Omnigent](https://img.shields.io/badge/omnigent-0.23.0-blueviolet)](https://github.com/omnigent-ai/omnigent)
 [![pi-coding-agent](https://img.shields.io/badge/pi--coding--agent-0.85.1-blue)](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -35,7 +35,7 @@ session started from the web UI.
 | | |
 |---|---|
 | **Web UI** | `http://127.0.0.1:8000/` by default; the front door is a tailnet or tunnel on the same host |
-| **Server** | Upstream `ghcr.io/omnigent-ai/omnigent-server:v0.21.0`, pinned by tag and image digest; no local build |
+| **Server** | WOOW native MCP build of upstream `ghcr.io/omnigent-ai/omnigent-server:v0.23.0`, pinned by tag and image digest; no local build |
 | **Database** | Its own `postgres:16.15-alpine3.24` container (digest-pinned) and volume, never published |
 | **Runner** | Always-on sidecar with pi 0.85.1 and the `pi-code` wrapper, wired to `/data/pi-agent`; keeps its own login fresh and restarts its host daemon if it dies |
 | **Secrets** | podman secrets generated at install: database password (file-mounted), `DATABASE_URL`, admin password (server only), operator password (runner only) |
@@ -260,28 +260,30 @@ git pull
 scripts/upgrade.sh
 ```
 
-From **0.21.0-3**, the server image and database schema are unchanged: `git pull` and
-`scripts/upgrade.sh` are the whole upgrade, and the runner image is rebuilt on the host for the
-new tag (about 5 minutes on a small host). From **0.21.0-2 or earlier** (before native MCP), use
-the [upgrade and full rollback procedure](docs/mcp-upgrade-rollback.md).
-The package includes the WOOW generic server `tag@digest` from source `459340b` and the
-unchanged producer receipt in `config/server-image.json`. The receipt records the source commit,
-wheel/UI hashes, supported architectures and build run. `tests/dryrun.sh` checks that contract;
-`tests/smoke-container.sh` also checks the running image and its embedded source receipt.
-Package revision `0.21.0-7` keeps the upstream core and host at `0.21.0`, Pi at `0.85.1`, and
-the existing runner base. The server's WOOW build tag need not equal the upstream version.
+Upgrading to `0.23.0-1` changes three things at once: the server image (Omnigent 0.21.0 to the
+0.23.0 WOOW native MCP build), the database (one-way migrations on the server's first start)
+and the runner image (rebuilt on the host for the new tag with `omnigent==0.23.0`; Pi stays
+`0.85.1`). **Take the full backup first**: `scripts/upgrade.sh` takes it
+(`backup.sh --stop --include-secrets`) before it installs anything, and that backup is the only
+way back. During the upgrade omnigent-server and omnigent-runner are stopped and restarted
+(more than once): sessions running on this host's runner are interrupted and agents connected to
+this server reconnect. Building the runner image takes several minutes on a small host.
 
-For an upgrade from `0.21.0-6` or `0.21.0-5`, the server image pin, the database schema and the
-runner image content (`Containerfile.runner`, `rootfs/`) do not change; only the host scripts do.
-The runner tag changes to `0.21.0-7`: it is built on the host if absent (mostly from the build
-cache of the earlier image), and services may restart.
-For an upgrade from `0.21.0-4`, install WOOWTECH Cockpit `2026.12.12.1` or later on the host first
-(`scripts/manage.py install` from its checkout) and reload its settings page: an older Cockpit
-cannot retry or synchronize saved administrator credentials with this package. Older packages
-still accept ambiguous empty requests. The upgrade from `0.21.0-5` to `0.21.0-6` this way, the
-[full rollback](docs/mcp-upgrade-rollback.md#full-rollback) back to `0.21.0-5` and the upgrade
-forward again were run once on a disposable amd64 VM in private Pi state, not on a production
-host, on arm64 or in shared Pi state. The disposable CI acceptance upgrades from `0.21.0-2`.
+From **0.21.0-3 to 0.21.0-7**, `git pull` and `scripts/upgrade.sh` are the whole procedure; see
+[From 0.21.0 to 0.23.0](#from-0210-to-0230) for the details. From **0.21.0-4 or earlier**,
+install WOOWTECH Cockpit `2026.12.12.1` or later on the host first (`scripts/manage.py install`
+from its checkout) and reload its settings page: an older Cockpit cannot retry or synchronize
+saved administrator credentials with this package. From **0.21.0-2 or earlier** (before native
+MCP), use the [upgrade and full rollback procedure](docs/mcp-upgrade-rollback.md).
+
+The package pins the WOOW generic server `tag@digest` built from WOOWTECH/omnigent `164c61f` and
+records that build in `config/server-image.json`: the image's embedded `WOOW_BUILD_RECEIPT.json`
+joined with the registry index (source commit, wheel/UI hashes, supported architectures and build
+run). `tests/dryrun.sh` checks that contract; `tests/smoke-container.sh` also checks the running
+image and its embedded receipt. The server's WOOW build tag need not equal the upstream version.
+The upgrades from `0.21.0-5` and `0.21.0-7` with data and the full rollback were run on
+disposable amd64 CI runners in private Pi state; the rootless acceptance upgrades from
+`0.21.0-2`. Not yet run on a production host, on arm64 or in shared Pi state.
 
 `upgrade.sh` snapshots installed units and takes `backup.sh --stop --include-secrets` before
 installing. A failed upgrade restores the old units and **leaves application writers stopped**.
@@ -305,6 +307,32 @@ account with its password and copy the generated link. The UI uses the profile A
 are credentials: keep them out of access logs, screenshots and public test reports. The reverse
 proxy must preserve MCP paths and support POST/GET/DELETE and streaming without requiring a
 browser login cookie. This uses the existing server port, network and persistent data volumes.
+
+### From 0.21.0 to 0.23.0
+
+Package `0.23.0-1` brings the server to the Omnigent version the Home Assistant add-on ships
+(0.23.0, the same WOOW native MCP wheel and web UI). On its first start the server runs 18 upstream
+revisions plus one merge revision (19 new migration files): the upstream 0.22 and 0.23 migrations (workflows, session
+journal, inbox items, memories, scheduled-task sources, kinds, shares and MCP services,
+conversation family and sidebar state, comment anchors; two of the 18 are upstream merge points)
+and the WOOW merge revision `zb4c5d6e7f80`. They are one-way:
+`scripts/upgrade.sh` takes the checkpoint first, and the way back is the
+[full rollback](docs/mcp-upgrade-rollback.md#full-rollback) with that checkpoint.
+
+- The upgrade stops omnigent-server and omnigent-runner for the backup, pulls the new server
+  image, rebuilds the runner image for the new tag on the host and restarts both: sessions that
+  run on this host's runner are interrupted and the web UI is unavailable meanwhile.
+- `OMNIGENT_FEATURES` stays `usage_page,harness_install`. 0.23.0 turns more features on by
+  default; `custom_agents_settings_ui` is retired (ignored with a warning) and any other unknown
+  name stops the server.
+- Agents on native harnesses now use the harness's own shell and file tools instead of
+  Omnigent's `sys_os_*` tools.
+- `.github/workflows/omnigent-023.yml` runs a clean install, the upgrade from `0.21.0-5` and from
+  `0.21.0-7` in a git checkout with real data (two accounts, sessions with items and grants, an
+  agent, a paused automation, artifacts, the features setting and the Settings > Sharing
+  choices), checks every record afterwards, has the runner do a trivial task through the server
+  without any model, and then runs the full rollback back to the released package. Disposable
+  amd64 runners in private Pi state only.
 
 ### From 0.19.1 to 0.21.0
 

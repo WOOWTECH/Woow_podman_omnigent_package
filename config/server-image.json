@@ -3,56 +3,56 @@
     "linux/amd64",
     "linux/arm64"
   ],
-  "baseImage": "ghcr.io/omnigent-ai/omnigent-server:v0.21.0@sha256:9bba2964f015ddbb61da0924267effd1801c0db8f44ecec95f401f24d9a3f90c",
+  "baseImage": "ghcr.io/omnigent-ai/omnigent-server:v0.23.0@sha256:9532f3f73c176342c748f8a1fd3632e73480cb4cc7a64446be6a835e252f2081",
   "buildId": "mcp.1",
   "ci": {
     "GITHUB_REPOSITORY": "WOOWTECH/omnigent",
-    "GITHUB_RUN_ATTEMPT": "1",
-    "GITHUB_RUN_ID": "44896274348",
-    "GITHUB_SHA": "459340b0d9516fd3ecb4c35a95eb6e17cc3a5340"
+    "GITHUB_RUN_ATTEMPT": "2",
+    "GITHUB_RUN_ID": "45106559096",
+    "GITHUB_SHA": "164c61f071d5598a9f8d7b4def278b66e906bfe3"
   },
   "component": "server",
-  "contentManifestSha256": "99eac07289e507dd5b1da7747b2532550dfe97ddaa80e4eae1927b7d2575b96e",
-  "contentSha256": "06d23cbc64f2dd0f8ab86d8cd3d62540a71317ba4797f1b2fd9e0011ec661d89",
-  "coreVersion": "0.21.0",
+  "contentManifestSha256": "3ef5bb95101f7e0159c00d00c3fdbe5e17d3b403058e9049f37decf494f10c99",
+  "contentSha256": "50befaa938e9192cae00bd08283f97541d30bfa7d8e3f0c6211abd938ff9149e",
+  "coreVersion": "0.23.0",
   "dependencyLocks": {
     "deploy/docker/woowtech-wheel-build-requirements.txt": "deb325cea483c62a8f04b85c17c9566ee3139e27437be3a279c3738af19f0d81",
-    "pnpm-lock.yaml": "a8fffd57b41ea3860777daac8f641c9dd19d9ec27989030e95484d3e90529d95",
-    "pnpm-workspace.yaml": "836b62a26e8889f9145ac40988f8e6fbf5b8349a35f007cc3cd7fd9a1cb71748",
-    "uv.lock": "d926898ed1debf1b95302caec43bb3a430134fdec055294f2a2f4f1a55a96c6c"
+    "pnpm-lock.yaml": "32d4b44a734c4d4e5182506f6c27bae8053d3d8556be88d574c66c641c068c19",
+    "pnpm-workspace.yaml": "0a63a488d34eea803895e4658e0040032271a8315094af4b2de4597bc8e2613d",
+    "uv.lock": "f1a93d4fcea6614aaf8f82ba7529064074f8e0572fb23b574d5bcb94b4f6d136"
   },
-  "image": "ghcr.io/woowtech/omnigent-server-kubernetes@sha256:7627b7a4dff2c16cbec16e8b0198b04078cbc0c4f102e44fcdd1b6e77d919f8e",
-  "imageDigest": "sha256:7627b7a4dff2c16cbec16e8b0198b04078cbc0c4f102e44fcdd1b6e77d919f8e",
-  "migrationHead": "za3b4c5d6e7f",
+  "image": "ghcr.io/woowtech/omnigent-server-kubernetes@sha256:70d22fed3a972fe26ece90b19ff854e36eb3e6c802547e0e45b8b279dda9867b",
+  "imageDigest": "sha256:70d22fed3a972fe26ece90b19ff854e36eb3e6c802547e0e45b8b279dda9867b",
+  "migrationHead": "zb4c5d6e7f80",
   "platforms": [
     {
       "architecture": "linux/amd64",
-      "image": "ghcr.io/woowtech/omnigent-server-kubernetes@sha256:9e0d67b47e46569cb2ad908536fba0ee7e69c825deabae69cc2aa2b3d369bd97"
+      "image": "ghcr.io/woowtech/omnigent-server-kubernetes@sha256:b5d790a7af1c13a27d71f8c6e62723a6f6122b03f8ce230dacdf0ee93943ee6d"
     },
     {
       "architecture": "linux/arm64",
-      "image": "ghcr.io/woowtech/omnigent-server-kubernetes@sha256:7e7c17b82c3dd1d611d01de89a2c3d5c8bcae00769c668466f95d8a88223b1ec"
+      "image": "ghcr.io/woowtech/omnigent-server-kubernetes@sha256:f0bf8f01d9b62eb1e6372b34cee5e9be95f78ce4122479fa2fea8b2f4ac59a0d"
     }
   ],
   "publishable": true,
-  "runAttempt": "1",
-  "runId": "44896274348",
+  "runAttempt": "2",
+  "runId": "45106559096",
   "schemaVersion": 1,
-  "sourceBaseCommit": "459340b0d9516fd3ecb4c35a95eb6e17cc3a5340",
-  "sourceCommit": "459340b0d9516fd3ecb4c35a95eb6e17cc3a5340",
-  "sourceDateEpoch": 1795258133,
-  "sourceTreeSha256": "1f24d09bd5b6914150a82c640e125f4222e84997a52c2732e5a138f6984eb30d",
-  "tag": "ghcr.io/woowtech/omnigent-server-kubernetes:0.21.0-mcp.1-server-sha-459340b0d9516fd3ecb4c35a95eb6e17cc3a5340-run-44896274348-1",
+  "sourceBaseCommit": "164c61f071d5598a9f8d7b4def278b66e906bfe3",
+  "sourceCommit": "164c61f071d5598a9f8d7b4def278b66e906bfe3",
+  "sourceDateEpoch": 1795404724,
+  "sourceTreeSha256": "8126792bdc2371bbda0025efe0aaa8a89177daa0f80fd7229f87161f771b0792",
+  "tag": "ghcr.io/woowtech/omnigent-server-kubernetes:0.23.0-mcp.1-server-sha-164c61f071d5598a9f8d7b4def278b66e906bfe3-run-45106559096-2",
   "tools": {
     "node": "v22.23.3",
     "pnpm": "11.15.1",
     "python": "3.12.14",
     "uv": "uv 0.13.4 (x86_64-unknown-linux-gnu)"
   },
-  "uiSha256": "e77b6a5fcf3e0531a5665d410b6e10a58c92820c94094dace3d9ea1dd8036a3e",
+  "uiSha256": "f32b478d8903ffdcd0a0f660845f393ce31f0f9e25751176f35fd35e60434477",
   "variant": "server",
-  "wheelFilename": "omnigent-0.21.0-py3-none-any.whl",
-  "wheelImage": "ghcr.io/woowtech/omnigent-server-kubernetes@sha256:7627b7a4dff2c16cbec16e8b0198b04078cbc0c4f102e44fcdd1b6e77d919f8e",
-  "wheelPath": "/opt/woow-artifact/omnigent-0.21.0-py3-none-any.whl",
-  "wheelSha256": "734ca85fcfbead7abf940df9ac9670fb70e2189d4ae5195e8b9ba4d9ed7a9087"
+  "wheelFilename": "omnigent-0.23.0-py3-none-any.whl",
+  "wheelImage": "ghcr.io/woowtech/omnigent-server-kubernetes@sha256:70d22fed3a972fe26ece90b19ff854e36eb3e6c802547e0e45b8b279dda9867b",
+  "wheelPath": "/opt/woow-artifact/omnigent-0.23.0-py3-none-any.whl",
+  "wheelSha256": "2ab28336ecf9827289a1bcdb87170ebf997092cd7692413ee4b0e160e763ce6f"
 }

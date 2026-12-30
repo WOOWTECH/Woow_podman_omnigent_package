@@ -2,7 +2,9 @@
 """Legacy data fixtures for disposable GitHub-hosted rootless acceptance.
 
 CLI: {seed,verify,inspect,mutate} PRIVATE_STATE --expected-head REV --mcp {absent,present}
-A: d0a1f879a01d/absent; B: za3b4c5d6e7f/present. STATE's parent must be an
+Heads: d0a1f879a01d/absent (0.21.0-2), za3b4c5d6e7f/present (0.21.0-3 to 0.21.0-7),
+zb4c5d6e7f80/present (0.23.0-1). seed runs on either 0.21.0 head; a later version
+may add fields to the stores' records, never change or drop the seeded ones. STATE's parent must be an
 owned 0700 directory beneath RUNNER_TEMP; the new state file is created 0600.
 seed/verify use the running server's installed stores and loopback HTTP API.
 inspect reads PostgreSQL without the application. mutate requires stopped
@@ -30,7 +32,12 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 OLD_HEAD = "d0a1f879a01d"
-NEW_HEAD = "za3b4c5d6e7f"
+# 0.21.0-3 to 0.21.0-7: the WOOW MCP profile revision on upstream 0.21.0.
+MCP_HEAD = "za3b4c5d6e7f"
+# 0.23.0-1: the merge of the MCP profile revision with the upstream 0.23.0 head.
+NEW_HEAD = "zb4c5d6e7f80"
+HEADS = {(OLD_HEAD, "absent"), (MCP_HEAD, "present"), (NEW_HEAD, "present")}
+SEED_HEADS = {(OLD_HEAD, "absent"), (MCP_HEAD, "present")}
 BASE = "http://127.0.0.1:18000"
 CODES = {"arguments", "guard", "state", "schema", "stores", "accounts", "acl", "writers", "mutate"}
 current_step = "arguments"
@@ -394,7 +401,7 @@ def psql(sql):
 
 
 def check_schema(value, head, mcp):
-    require((head, mcp) in {(OLD_HEAD, "absent"), (NEW_HEAD, "present")})
+    require((head, mcp) in HEADS)
     require(value["heads"] == [head])
     require(value["table"] is (mcp == "present"))
     if mcp == "absent":
@@ -531,7 +538,20 @@ def verify_http(state):
 
 
 def compare_snapshot(expected, actual):
-    require(expected == actual)
+    """Every seeded value is unchanged. A newer version's stores may add fields to a record
+    (0.23.0 adds, for example, columns with defaults to conversations and scheduled tasks);
+    a changed, dropped, reordered or extra list element still fails."""
+    require(contains(expected, actual))
+
+
+def contains(expected, actual):
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(
+            key in actual and contains(value, actual[key]) for key, value in expected.items())
+    if isinstance(expected, list):
+        return (isinstance(actual, list) and len(actual) == len(expected)
+                and all(contains(e, a) for e, a in zip(expected, actual)))
+    return type(expected) is type(actual) and expected == actual
 
 
 def require_stopped_writers():
@@ -584,12 +604,12 @@ SELECT json_build_object('changed',
 
 
 def execute(operation, path, head, mcp):
-    require((head, mcp) in {(OLD_HEAD, "absent"), (NEW_HEAD, "present")})
+    require((head, mcp) in HEADS)
     guard()
     path = state_path(path)
     if operation == "seed":
         require(not path.exists())
-        require((head, mcp) == (OLD_HEAD, "absent"))
+        require((head, mcp) in SEED_HEADS)
         inspect_schema(head, mcp)
         state = new_state()
         state["snapshot"] = worker("seed", state)
@@ -625,7 +645,7 @@ def main(argv=None):
     parser = QuietParser(description=__doc__)
     parser.add_argument("operation", choices=("seed", "verify", "inspect", "mutate"))
     parser.add_argument("state")
-    parser.add_argument("--expected-head", required=True, choices=(OLD_HEAD, NEW_HEAD))
+    parser.add_argument("--expected-head", required=True, choices=(OLD_HEAD, MCP_HEAD, NEW_HEAD))
     parser.add_argument("--mcp", required=True, choices=("absent", "present"))
     try:
         args = parser.parse_args(argv)

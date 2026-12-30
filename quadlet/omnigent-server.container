@@ -4,9 +4,9 @@
 # are listed in quadlet/render-vars). Edit the env file and re-run install.sh; do not edit
 # the installed copy.
 #
-# - pinned to the generic WOOW 0.21.0 MCP build by source/run tag and multi-arch digest;
+# - pinned to the generic WOOW 0.23.0 MCP build by source/run tag and multi-arch digest;
 #   config/server-image.json records the exact producer receipt for both architectures
-# - core/host stay 0.21.0 and Pi stays 0.85.1; take a full checkpoint before upgrading
+# - core/host are 0.23.0 and Pi stays 0.85.1; take a full checkpoint before upgrading
 # - DATABASE_URL comes from a podman secret derived from the generated DB password
 # - published on 127.0.0.1 by default; the outward door is a tailnet or tunnel front end
 [Unit]
@@ -17,7 +17,7 @@ After=omnigent-postgres.service
 
 [Container]
 ContainerName=omnigent-server
-Image=ghcr.io/woowtech/omnigent-server-kubernetes:0.21.0-mcp.1-server-sha-459340b0d9516fd3ecb4c35a95eb6e17cc3a5340-run-44896274348-1@sha256:7627b7a4dff2c16cbec16e8b0198b04078cbc0c4f102e44fcdd1b6e77d919f8e
+Image=ghcr.io/woowtech/omnigent-server-kubernetes:0.23.0-mcp.1-server-sha-164c61f071d5598a9f8d7b4def278b66e906bfe3-run-45106559096-2@sha256:70d22fed3a972fe26ece90b19ff854e36eb3e6c802547e0e45b8b279dda9867b
 Network=omnigent.network
 PublishPort=@@OMNIGENT_BIND@@:@@OMNIGENT_PORT@@:8000
 Volume=omnigent-server.volume:/data
