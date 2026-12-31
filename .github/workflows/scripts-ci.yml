@@ -45,7 +45,8 @@ jobs:
       - name: Runner login helper and watchdog (fake auth server, stub CLI)
         run: tests/runner-login.sh
 
-      - name: MCP URL rendering and package lifecycle regressions
+      - name: MCP URL rendering, package lifecycle and upgrade harness regressions
         run: |
           bash tests/mcp-render.sh
           python3 -m unittest discover -s tests -p 'test_package.py' -v
+          python3 -m unittest discover -s tests -p 'test_release_upgrade_ci.py' -v
